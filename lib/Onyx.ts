@@ -164,7 +164,7 @@ function connect<TKey extends OnyxKey>(connectOptions: ConnectOptions<TKey>): Co
             if (!active) {
                 return;
             }
-            const value = onyxSubscriptionManager.getState(key) as Parameters<NonNullable<ConnectOptions<TKey>['callback']>>[0];
+            const value = cache.getState(key) as Parameters<NonNullable<ConnectOptions<TKey>['callback']>>[0];
             if (Object.is(lastDelivered, value)) {
                 return;
             }
@@ -518,7 +518,7 @@ function clear(keysToPreserve: OnyxKey[] = []): Promise<void> {
                         .then(() => {
                             DevTools.clearState(keysToPreserve);
 
-                            onyxSubscriptionManager.resetCacheMissReports();
+                            cache.resetCacheMissReports();
 
                             // Notify the subscribers for each key/value group so they can receive the new values.
                             // Keys written during the clear are skipped, their subscribers already have the newer value.
@@ -771,7 +771,7 @@ function exportState(): Promise<Record<OnyxKey, OnyxValue<OnyxKey>>> {
  * @returns The current value, or `undefined` if the key has none.
  */
 function get<TKey extends OnyxKey>(key: TKey): Promise<OnyxValue<TKey>> {
-    return OnyxUtils.afterInit(() => Promise.resolve(onyxSubscriptionManager.getState(key) as OnyxValue<TKey>));
+    return OnyxUtils.afterInit(() => Promise.resolve(cache.getState(key) as OnyxValue<TKey>));
 }
 
 /**
@@ -793,7 +793,7 @@ function get<TKey extends OnyxKey>(key: TKey): Promise<OnyxValue<TKey>> {
  */
 function multiGet<const Keys extends readonly OnyxKey[]>(keys: Keys): Promise<{[Index in keyof Keys]: OnyxValue<Keys[Index]>}> {
     // map() widens the key tuple to an array, so the per-slot value types survive only through the cast.
-    return OnyxUtils.afterInit(() => Promise.resolve(keys.map((key) => onyxSubscriptionManager.getState(key)) as {[Index in keyof Keys]: OnyxValue<Keys[Index]>}));
+    return OnyxUtils.afterInit(() => Promise.resolve(keys.map((key) => cache.getState(key)) as {[Index in keyof Keys]: OnyxValue<Keys[Index]>}));
 }
 
 const Onyx = {

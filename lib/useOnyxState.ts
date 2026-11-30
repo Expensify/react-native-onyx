@@ -3,6 +3,7 @@ import {useCallback, useEffect, useMemo, useRef, useSyncExternalStore} from 'rea
 
 import type {CollectionKeyBase, KeyValueMapping, OnyxCollection, OnyxKey, OnyxValue} from './types';
 
+import cache from './OnyxCache';
 import onyxSubscriptionManager from './OnyxSubscriptionManager';
 import type {Subscription} from './OnyxSubscriptionManager';
 import OnyxUtils from './OnyxUtils';
@@ -51,7 +52,7 @@ function readAndRecord(key: OnyxKey): OnyxValue<OnyxKey> {
     if (activeRecorder === null) {
         throw new Error(`useOnyxState: "${key}" was read from the state view outside a selector. Read every key while the selector runs.`);
     }
-    const value = onyxSubscriptionManager.getState(key);
+    const value = cache.getState(key);
     activeRecorder.set(key, value);
     return value;
 }
@@ -119,7 +120,7 @@ function isSameKeySet(keys: readonly OnyxKey[], recorded: Map<OnyxKey, OnyxValue
 /** True when every dep still reads as the same reference it had when `depValues` was taken. */
 function areDepValuesUnchanged(deps: readonly OnyxKey[], depValues: Array<OnyxValue<OnyxKey>>): boolean {
     for (let i = 0; i < deps.length; i++) {
-        if (!Object.is(onyxSubscriptionManager.getState(deps[i]), depValues[i])) {
+        if (!Object.is(cache.getState(deps[i]), depValues[i])) {
             return false;
         }
     }

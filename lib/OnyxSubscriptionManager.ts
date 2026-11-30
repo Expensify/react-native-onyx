@@ -1,9 +1,8 @@
-import type {CollectionKeyBase, KeyValueMapping, OnyxCollection, OnyxKey, OnyxValue} from './types';
+import type {CollectionKeyBase, KeyValueMapping, OnyxCollection, OnyxKey} from './types';
 
 import * as Logger from './Logger';
 import cache from './OnyxCache';
 import OnyxKeys from './OnyxKeys';
-import Storage from './storage';
 
 /** Signals that a subscriber should re-read its snapshot. */
 type Listener = () => void;
@@ -14,54 +13,11 @@ type Subscription = {
     unsubscribe: () => void;
 };
 
-const reportedCacheMisses = new Set<OnyxKey>();
-
-function reportCacheMissIfStorageHasValue(key: OnyxKey): void {
-    if (!cache.getAllKeys().has(key) || OnyxKeys.isRamOnlyKey(key) || cache.hasNullishStorageKey(key) || cache.hasRemovedInOtherInstanceKey(key)) {
-        return;
-    }
-
-    const reportKey = OnyxKeys.getCollectionKey(key) ?? key;
-    if (reportedCacheMisses.has(reportKey)) {
-        return;
-    }
-    reportedCacheMisses.add(reportKey);
-
-    Storage.getItem(key)
-        .then((value) => {
-            if (value === undefined || value === null) {
-                return;
-            }
-
-            Logger.logHmmm(`Cache held no value for a key storage still has: ${reportKey}`);
-        })
-        .catch((error: unknown) => {
-            Logger.logInfo(`Could not check storage for a suspected cache miss on ${reportKey}. Error: ${String(error)}`);
-        });
-}
-
 /**
  * Indexes snapshot listeners by dependency key. A collection key is a dependency on all its members.
  */
 class OnyxSubscriptionManager {
     private listenersByDep = new Map<OnyxKey, Set<Listener>>();
-
-    /**
-     * Returns the frozen collection object for collection
-     * keys, the cached value for single keys, or `undefined` if not in cache.
-     */
-    getState<TKey extends OnyxKey>(key: TKey): OnyxValue<TKey> {
-        if (OnyxKeys.isCollectionKey(key)) {
-            return cache.getCollectionData(key) as OnyxValue<TKey>;
-        }
-
-        const value = cache.get(key) as OnyxValue<TKey>;
-        if (value === undefined) {
-            reportCacheMissIfStorageHasValue(key);
-        }
-
-        return value;
-    }
 
     /** Subscribe to one or more dependencies, with one signal per dispatch. */
     subscribe(deps: OnyxKey | readonly OnyxKey[], listener: Listener): Subscription {
@@ -158,11 +114,6 @@ class OnyxSubscriptionManager {
      */
     clearAll(): void {
         this.listenersByDep.clear();
-        this.resetCacheMissReports();
-    }
-
-    resetCacheMissReports(): void {
-        reportedCacheMisses.clear();
     }
 
     /**
