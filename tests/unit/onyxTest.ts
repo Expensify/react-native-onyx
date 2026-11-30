@@ -3444,6 +3444,251 @@ describe('Onyx', () => {
         });
     });
 
+    describe('bulk set keeps deep-equal values', () => {
+        const routeA = `${ONYX_KEYS.COLLECTION.ROUTES}A`;
+        const routeB = `${ONYX_KEYS.COLLECTION.ROUTES}B`;
+        const routeC = `${ONYX_KEYS.COLLECTION.ROUTES}C`;
+        let memberConnection: Connection | undefined;
+
+        afterEach(() => {
+            memberConnection?.unsubscribe();
+            memberConnection = undefined;
+        });
+
+        it('setCollection should keep the cached object of a deep-equal member and not notify its subscribers', async () => {
+            // Given a cached collection member and a subscriber to it
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A', stops: [{id: 1}, {id: 2}]},
+                [routeB]: {name: 'Route B'},
+            });
+            const cachedRouteA = cache.get(routeA);
+            const memberCallback = jest.fn();
+            memberConnection = Onyx.connect({key: routeA, callback: memberCallback});
+            await waitForPromisesToResolve();
+            memberCallback.mockClear();
+
+            // When the collection is set again with a new object for that member that is deep-equal to the cached one,
+            // which is what a full reconnect response does for every member that didn't change
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A', stops: [{id: 1}, {id: 2}]},
+                [routeB]: {name: 'New Route B'},
+            });
+
+            // Then the cache still holds the old object, so reference-based consumers see no change for it,
+            // and its subscriber isn't called since nothing about it changed
+            expect(cache.get(routeA)).toBe(cachedRouteA);
+            expect(memberCallback).not.toHaveBeenCalled();
+            expect(cache.get(routeB)).toEqual({name: 'New Route B'});
+        });
+
+        it('setCollection should hand collection subscribers the old object of a deep-equal member', async () => {
+            // Given a cached collection and a subscriber to the whole collection
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A'},
+                [routeB]: {name: 'Route B'},
+            });
+            const cachedRouteA = cache.get(routeA);
+            let collection: OnyxCollection<unknown>;
+            connection = Onyx.connect({
+                key: ONYX_KEYS.COLLECTION.ROUTES,
+                callback: (value) => {
+                    collection = value;
+                },
+            });
+            await waitForPromisesToResolve();
+
+            // When only one member really changes
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A'},
+                [routeB]: {name: 'New Route B'},
+            });
+
+            // Then the collection subscriber gets the update, and the unchanged member in it is the old object,
+            // so consumers that diff members by reference (e.g. derived values) only see the changed one
+            expect(collection?.[routeA]).toBe(cachedRouteA);
+            expect(collection?.[routeB]).toEqual({name: 'New Route B'});
+        });
+
+        it('setCollection should not notify collection subscribers when no member changed', async () => {
+            // Given a cached collection and a subscriber to the whole collection
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A'},
+                [routeB]: {name: 'Route B'},
+            });
+            const collectionCallback = jest.fn();
+            connection = Onyx.connect({key: ONYX_KEYS.COLLECTION.ROUTES, callback: collectionCallback});
+            await waitForPromisesToResolve();
+            collectionCallback.mockClear();
+
+            // When the same collection is set again with new but deep-equal objects
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A'},
+                [routeB]: {name: 'Route B'},
+            });
+
+            // Then nothing changed, so the collection subscriber isn't called
+            expect(collectionCallback).not.toHaveBeenCalled();
+        });
+
+        it('setCollection should replace a member whose nested field changed', async () => {
+            // Given a cached member with a nested object and a subscriber to it
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A', details: {distance: 10, stops: [1, 2]}},
+            });
+            const cachedRouteA = cache.get(routeA);
+            const memberCallback = jest.fn();
+            memberConnection = Onyx.connect({key: routeA, callback: memberCallback});
+            await waitForPromisesToResolve();
+            memberCallback.mockClear();
+
+            // When the member is set again with only a deeply nested value changed
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A', details: {distance: 10, stops: [1, 3]}},
+            });
+
+            // Then the deep comparison finds the difference, so the member gets the new object and its subscriber is called
+            const newRouteA = {name: 'Route A', details: {distance: 10, stops: [1, 3]}};
+            expect(cache.get(routeA)).not.toBe(cachedRouteA);
+            expect(cache.get(routeA)).toEqual(newRouteA);
+            expect(memberCallback).toHaveBeenCalledTimes(1);
+            expect(memberCallback).toHaveBeenCalledWith(newRouteA, routeA);
+            expect(await StorageMock.getItem(routeA)).toEqual(newRouteA);
+        });
+
+        it('setCollection should compare a member without its nested null values', async () => {
+            // Given a cached member
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A', details: {distance: 10}},
+            });
+            const cachedRouteA = cache.get(routeA);
+
+            // When it is set again with extra nested null values, which Onyx strips before caching
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A', pendingAction: null, details: {distance: 10, comment: null}},
+            });
+
+            // Then the value the cache would hold is deep-equal to the cached one, as Onyx.set would also decide,
+            // so the old object is kept
+            expect(cache.get(routeA)).toBe(cachedRouteA);
+        });
+
+        it('setCollection should still remove and notify members missing from the new collection', async () => {
+            // Given two cached members and a subscriber to the one that the new collection will leave out
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A'},
+                [routeB]: {name: 'Route B'},
+            });
+            const cachedRouteA = cache.get(routeA);
+            const removedMemberCallback = jest.fn();
+            memberConnection = Onyx.connect({key: routeB, callback: removedMemberCallback});
+            await waitForPromisesToResolve();
+            removedMemberCallback.mockClear();
+
+            // When the collection is set with only the unchanged member
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A'},
+            });
+
+            // Then the unchanged member keeps its object, while the missing one is still removed from cache and
+            // storage and its subscriber is told about it, since setCollection replaces the whole collection
+            expect(cache.get(routeA)).toBe(cachedRouteA);
+            expect(cache.get(routeB)).toBeUndefined();
+            expect(await StorageMock.getItem(routeB)).toBeNull();
+            expect(removedMemberCallback).toHaveBeenCalledTimes(1);
+            expect(removedMemberCallback).toHaveBeenCalledWith(undefined, routeB);
+        });
+
+        it('setCollection should only write changed members to storage', async () => {
+            // Given two cached members
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A'},
+                [routeB]: {name: 'Route B'},
+            });
+            jest.mocked(StorageMock.multiSet).mockClear();
+
+            // When the collection is set with one unchanged, one changed and one new member
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A'},
+                [routeB]: {name: 'New Route B'},
+                [routeC]: {name: 'Route C'},
+            });
+
+            // Then the unchanged member is already in storage, so only the other two are written,
+            // and storage still matches the cache for all three
+            expect(StorageMock.multiSet).toHaveBeenCalledTimes(1);
+            const writtenKeys = jest.mocked(StorageMock.multiSet).mock.calls[0][0].map(([key]) => key);
+            expect(writtenKeys).toEqual([routeB, routeC]);
+            expect(await StorageMock.getItem(routeA)).toEqual({name: 'Route A'});
+            expect(await StorageMock.getItem(routeB)).toEqual({name: 'New Route B'});
+            expect(await StorageMock.getItem(routeC)).toEqual({name: 'Route C'});
+        });
+
+        it('multiSet should keep the cached objects of deep-equal collection members and plain keys', async () => {
+            // Given a cached collection member and a cached plain key, each with a subscriber
+            await Onyx.multiSet({
+                [routeA]: {name: 'Route A'},
+                [routeB]: {name: 'Route B'},
+                [ONYX_KEYS.TEST_KEY]: {id: 1, tags: ['a']},
+            });
+            const cachedRouteA = cache.get(routeA);
+            const cachedTestKey = cache.get(ONYX_KEYS.TEST_KEY);
+            const memberCallback = jest.fn();
+            const plainKeyCallback = jest.fn();
+            memberConnection = Onyx.connect({key: routeA, callback: memberCallback});
+            connection = Onyx.connect({key: ONYX_KEYS.TEST_KEY, callback: plainKeyCallback});
+            await waitForPromisesToResolve();
+            memberCallback.mockClear();
+            plainKeyCallback.mockClear();
+            jest.mocked(StorageMock.multiSet).mockClear();
+
+            // When multiSet writes deep-equal copies of both, a changed member and a changed plain key
+            await Onyx.multiSet({
+                [routeA]: {name: 'Route A'},
+                [routeB]: {name: 'New Route B'},
+                [ONYX_KEYS.TEST_KEY]: {id: 1, tags: ['a']},
+                [ONYX_KEYS.OTHER_TEST]: 'changed',
+            });
+
+            // Then, as with Onyx.set, the unchanged values keep their old objects, aren't notified and aren't rewritten,
+            // while the changed ones are updated and stored
+            expect(cache.get(routeA)).toBe(cachedRouteA);
+            expect(cache.get(ONYX_KEYS.TEST_KEY)).toBe(cachedTestKey);
+            expect(memberCallback).not.toHaveBeenCalled();
+            expect(plainKeyCallback).not.toHaveBeenCalled();
+            expect(cache.get(routeB)).toEqual({name: 'New Route B'});
+            expect(cache.get(ONYX_KEYS.OTHER_TEST)).toEqual('changed');
+            const writtenKeys = jest.mocked(StorageMock.multiSet).mock.calls[0][0].map(([key]) => key);
+            expect(writtenKeys).toEqual([routeB, ONYX_KEYS.OTHER_TEST]);
+            expect(await StorageMock.getItem(routeB)).toEqual({name: 'New Route B'});
+            expect(await StorageMock.getItem(ONYX_KEYS.OTHER_TEST)).toEqual('changed');
+        });
+
+        it('update with SET_COLLECTION should keep the cached objects of deep-equal members', async () => {
+            // Given a cached collection
+            await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A'},
+                [routeB]: {name: 'Route B'},
+            });
+            const cachedRouteA = cache.get(routeA);
+
+            // When a server response applies the collection again through Onyx.update, like a full reconnect does
+            await Onyx.update([
+                {
+                    onyxMethod: Onyx.METHOD.SET_COLLECTION,
+                    key: ONYX_KEYS.COLLECTION.ROUTES,
+                    value: {
+                        [routeA]: {name: 'Route A'},
+                        [routeB]: {name: 'New Route B'},
+                    },
+                },
+            ]);
+
+            // Then only the changed member gets a new object
+            expect(cache.get(routeA)).toBe(cachedRouteA);
+            expect(cache.get(routeB)).toEqual({name: 'New Route B'});
+        });
+    });
+
     describe('skippable collection member ids', () => {
         it('should skip the collection member id value when using Onyx.set()', async () => {
             let testKeyValue: unknown;

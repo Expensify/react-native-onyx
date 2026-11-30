@@ -645,6 +645,33 @@ describe('utils', () => {
         });
     });
 
+    describe('hasTopLevelPrimitiveChange', () => {
+        it('should report a change when a top-level primitive property differs', () => {
+            // Given objects that differ only in one top-level primitive, a property missing on one side, or null vs a value
+            // Then the pre-check finds the difference without a deep comparison
+            expect(utils.hasTopLevelPrimitiveChange({a: 1, b: {c: 1}}, {a: 2, b: {c: 1}})).toBe(true);
+            expect(utils.hasTopLevelPrimitiveChange({a: 1, b: 'x'}, {a: 1})).toBe(true);
+            expect(utils.hasTopLevelPrimitiveChange({a: null}, {a: 'x'})).toBe(true);
+        });
+
+        it('should not report a change it cannot see, leaving it to the deep comparison', () => {
+            // Given differences that are nested, only in extra keys of the second object, or between primitive and object
+            // Then the pre-check returns false ("unknown"), since only the full comparison can decide these
+            expect(utils.hasTopLevelPrimitiveChange({a: 1, b: {c: 1}}, {a: 1, b: {c: 2}})).toBe(false);
+            expect(utils.hasTopLevelPrimitiveChange({a: 1}, {a: 1, b: 2})).toBe(false);
+            expect(utils.hasTopLevelPrimitiveChange({a: 1}, {a: {}})).toBe(false);
+            expect(utils.hasTopLevelPrimitiveChange([1, 2], [1, 3])).toBe(false);
+            expect(utils.hasTopLevelPrimitiveChange('a', 'b')).toBe(false);
+            expect(utils.hasTopLevelPrimitiveChange(undefined, {a: 1})).toBe(false);
+        });
+
+        it('should never report a change for deep-equal values', () => {
+            // Given deep-equal values, including NaN and -0, which deepEqual treats as equal to NaN and 0
+            // Then the pre-check agrees with deepEqual, so it can never turn an unchanged value into a changed one
+            expect(utils.hasTopLevelPrimitiveChange({a: NaN, b: -0, c: {d: [1]}, e: undefined}, {a: NaN, b: 0, c: {d: [1]}, e: undefined})).toBe(false);
+        });
+    });
+
     describe('chunkArray', () => {
         it('should return an empty array when given an empty array', () => {
             expect(utils.chunkArray([], 3)).toEqual([]);

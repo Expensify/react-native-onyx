@@ -401,11 +401,17 @@ class OnyxCache {
         return returnPromise;
     }
 
-    /** Check if the value has changed. Uses reference equality as a fast path, falls back to deep equality. */
+    /**
+     * Check if the value has changed. Uses reference equality as a fast path, then a cheap check of the top-level
+     * primitive properties (which catches most values that really changed), and falls back to deep equality.
+     */
     hasValueChanged(key: OnyxKey, value: OnyxValue<OnyxKey>): boolean {
         const currentValue = this.storageMap[key];
         if (currentValue === value) {
             return false;
+        }
+        if (utils.hasTopLevelPrimitiveChange(currentValue, value)) {
+            return true;
         }
         return !deepEqual(currentValue, value);
     }

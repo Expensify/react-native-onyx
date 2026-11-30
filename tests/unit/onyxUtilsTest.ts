@@ -196,6 +196,48 @@ describe('OnyxUtils', () => {
 
             connection.unsubscribe();
         });
+
+        it('should keep the cached object of a deep-equal member and only write changed members to storage', async () => {
+            const routeA = `${ONYXKEYS.COLLECTION.ROUTES}A`;
+            const routeB = `${ONYXKEYS.COLLECTION.ROUTES}B`;
+            const routeC = `${ONYXKEYS.COLLECTION.ROUTES}C`;
+
+            // Given three cached members and a subscriber to one that will be written again unchanged
+            await Onyx.setCollection(ONYXKEYS.COLLECTION.ROUTES, {
+                [routeA]: {name: 'Route A', stops: [{id: 1}]},
+                [routeB]: {name: 'Route B'},
+                [routeC]: {name: 'Route C'},
+            });
+            const cachedRouteA = OnyxCache.get(routeA);
+            const cachedRouteC = OnyxCache.get(routeC);
+            const memberCallback = jest.fn();
+            const connection = Onyx.connect({key: routeA, callback: memberCallback});
+            await waitForPromisesToResolve();
+            memberCallback.mockClear();
+            jest.mocked(StorageMock.multiSet).mockClear();
+
+            // When a partial set writes a deep-equal copy of that member and a changed one
+            await OnyxUtils.partialSetCollection({
+                collectionKey: ONYXKEYS.COLLECTION.ROUTES,
+                collection: {
+                    [routeA]: {name: 'Route A', stops: [{id: 1}]},
+                    [routeB]: {name: 'New Route B'},
+                },
+            });
+
+            // Then the unchanged member keeps its old object, isn't notified and isn't rewritten to storage,
+            // the changed one is replaced, and the member left out of the partial set stays untouched
+            expect(OnyxCache.get(routeA)).toBe(cachedRouteA);
+            expect(memberCallback).not.toHaveBeenCalled();
+            expect(OnyxCache.get(routeB)).toEqual({name: 'New Route B'});
+            expect(OnyxCache.get(routeC)).toBe(cachedRouteC);
+            const writtenKeys = jest.mocked(StorageMock.multiSet).mock.calls[0][0].map(([key]) => key);
+            expect(writtenKeys).toEqual([routeB]);
+            expect(await StorageMock.getItem(routeA)).toEqual({name: 'Route A', stops: [{id: 1}]});
+            expect(await StorageMock.getItem(routeB)).toEqual({name: 'New Route B'});
+
+            connection.unsubscribe();
+        });
     });
 
     describe('multiSetWithRetry', () => {
@@ -983,6 +1025,42 @@ describe('OnyxUtils', () => {
             });
 
             expect(collectionCallback).toHaveBeenCalledTimes(1);
+        });
+
+        describe('a retry still writes every value to storage', () => {
+            const collectionKey = ONYXKEYS.COLLECTION.TEST_KEY;
+            const unchangedMemberKey = `${collectionKey}1`;
+            const changedMemberKey = `${collectionKey}2`;
+            const newCollection = {
+                [unchangedMemberKey]: {value: 'same'},
+                [changedMemberKey]: {value: 'changed'},
+            };
+
+            it.each([
+                ['Onyx.multiSet', () => Onyx.multiSet(newCollection)],
+                ['Onyx.setCollection', () => Onyx.setCollection(collectionKey, newCollection)],
+                ['OnyxUtils.partialSetCollection', () => OnyxUtils.partialSetCollection({collectionKey, collection: newCollection})],
+            ])('%s', async (_name, write) => {
+                // Given one member that will be written again unchanged and one that will change
+                await Onyx.multiSet({
+                    [unchangedMemberKey]: {value: 'same'},
+                    [changedMemberKey]: {value: 'initial'},
+                });
+
+                // When the first storage write fails with a retriable error
+                StorageMock.multiSet = jest.fn(originalMultiSet).mockRejectedValueOnce(transientError);
+                await write();
+
+                // Then the first attempt only wrote the changed member. By the retry the cache already holds the new
+                // values, so every value looks unchanged there, and the retry must not skip them or the changed
+                // member would never reach storage.
+                const multiSetMock = jest.mocked(StorageMock.multiSet);
+                expect(multiSetMock).toHaveBeenCalledTimes(2);
+                expect(multiSetMock.mock.calls[0][0].map(([key]) => key)).toEqual([changedMemberKey]);
+                expect(multiSetMock.mock.calls[1][0].map(([key]) => key)).toEqual([unchangedMemberKey, changedMemberKey]);
+                expect(await StorageMock.getItem(changedMemberKey)).toEqual({value: 'changed'});
+                expect(await StorageMock.getItem(unchangedMemberKey)).toEqual({value: 'same'});
+            });
         });
     });
 
