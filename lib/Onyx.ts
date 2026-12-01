@@ -542,8 +542,15 @@ function clear(keysToPreserve: OnyxKey[] = []): Promise<void> {
                     );
 
                     let keysWrittenByOtherInstance = new Set<OnyxKey>();
-                    const collectKeysWrittenByOtherInstance = () =>
-                        new Set(Object.keys(valuesSetByClear).filter((key) => keysWrittenByOtherInstanceDuringClear.has(key) && !OnyxKeys.isRamOnlyKey(key)));
+                    const collectKeysWrittenByOtherInstance = () => {
+                        const keys = new Set<OnyxKey>();
+                        for (const key of keysWrittenByOtherInstanceDuringClear) {
+                            if (key in valuesSetByClear && !OnyxKeys.isRamOnlyKey(key)) {
+                                keys.add(key);
+                            }
+                        }
+                        return keys;
+                    };
                     const wasWrittenOnlyByThisInstance = (key: OnyxKey): boolean => wasWrittenDuringClear(key) && !keysWrittenByOtherInstance.has(key);
 
                     const resetDefaults = () => {
