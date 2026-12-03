@@ -4,6 +4,7 @@ import {useCallback, useEffect, useMemo, useRef, useSyncExternalStore} from 'rea
 import type {OnyxKey, OnyxValue} from './types';
 
 import DependencyTrackingOnyxStateView from './DependencyTrackingOnyxStateView';
+import MapUtils from './MapUtils';
 import cache from './OnyxCache';
 import type {OnyxState} from './OnyxStateView';
 import onyxSubscriptionManager from './OnyxSubscriptionManager';
@@ -40,19 +41,6 @@ type SnapshotCache<TValue> = {
     readValues: ReadonlyMap<OnyxKey, OnyxValue<OnyxKey>>;
 };
 
-/** True when `a` and `b` hold the same keys. */
-function hasSameKeys(a: ReadonlyMap<OnyxKey, unknown>, b: ReadonlyMap<OnyxKey, unknown>): boolean {
-    if (a.size !== b.size) {
-        return false;
-    }
-    for (const key of a.keys()) {
-        if (!b.has(key)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 /** True when every key still reads as the same reference it had when it was read. */
 function areReadValuesUnchanged(readValues: ReadonlyMap<OnyxKey, OnyxValue<OnyxKey>>): boolean {
     for (const [key, value] of readValues) {
@@ -61,16 +49,6 @@ function areReadValuesUnchanged(readValues: ReadonlyMap<OnyxKey, OnyxValue<OnyxK
         }
     }
     return true;
-}
-
-/** True when `output` is one of the values the selector read. */
-function isReadValue(readValues: ReadonlyMap<OnyxKey, OnyxValue<OnyxKey>>, output: unknown): boolean {
-    for (const value of readValues.values()) {
-        if (value === output) {
-            return true;
-        }
-    }
-    return false;
 }
 
 /**
@@ -93,7 +71,7 @@ function isOutputEqual<TValue>(previousOutput: TValue, output: TValue, readValue
     if (Object.is(previousOutput, output)) {
         return true;
     }
-    if (selectorEquality === defaultSelectorEquality && typeof output === 'object' && output !== null && isReadValue(readValues, output)) {
+    if (selectorEquality === defaultSelectorEquality && typeof output === 'object' && output !== null && MapUtils.containsValue(readValues, output)) {
         return false;
     }
     return selectorEquality(previousOutput, output);
@@ -147,7 +125,7 @@ function useOnyxState<TReturnValue>(selector: UseOnyxStateSelector<TReturnValue>
             }
             const previousReads = subscribedReads;
             subscribedReads = lastSnapshot.readValues;
-            if (hasSameKeys(previousReads, subscribedReads)) {
+            if (MapUtils.hasSameKeys(previousReads, subscribedReads)) {
                 return;
             }
             subscription.updateDeps([...subscribedReads.keys()]);
@@ -171,15 +149,10 @@ function useOnyxState<TReturnValue>(selector: UseOnyxStateSelector<TReturnValue>
         }
         syncKeysRef.current = syncKeys;
 
-        // `Onyx.init` hydrates the cache without notifying anyone, so a selector that ran before it
-        // finished saw an empty state and would never hear the stored values arrive. Re-read once
-        // init lands.
-        const initTask = OnyxUtils.getDeferredInitTask();
-        if (!initTask.isResolved) {
-            initTask.promise.then(handleStoreChange);
-        }
+        const cancelHydrationNotification = OnyxUtils.scheduleHydrationNotification(handleStoreChange);
 
         return () => {
+            cancelHydrationNotification?.();
             subscription?.unsubscribe();
             subscription = null;
         };
