@@ -155,7 +155,7 @@ const App = () => {
 export default App;
 ```
 
-The `useOnyx()` hook won't delay the rendering of the component using it while the key/entity is being fetched and passed to the component. However, you can simulate this behavior by checking if the `status` of the hook's result metadata is `loading`. When `status` is `loading` it means that the Onyx data is being loaded into cache and thus is not immediately available, while `loaded` means that the data is already loaded and available to be consumed.
+The `useOnyx()` hook won't delay the rendering of the component using it while `Onyx.init()` is loading the stored data into cache. If you need to wait for it, check if the `status` of the hook's result metadata is `loading`. `loading` means `Onyx.init()` hasn't finished yet, while `loaded` means the data has been loaded into cache and can be consumed.
 
 ```javascript
 const [reports, reportsResult] = useOnyx(ONYXKEYS.COLLECTION.REPORT);
