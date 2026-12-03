@@ -529,6 +529,19 @@ describe('useOnyxState', () => {
             expect(() => renderHook(() => useOnyxState(enumerate))).toThrow('cannot be enumerated');
         });
 
+        it('should throw when the selector writes to the state view', () => {
+            // Given a selector that assigns to the view, as if it were a plain object
+            const write = (state: OnyxStateView): unknown => {
+                const view = state as Record<string, unknown>;
+                view[ONYXKEYS.TEST_KEY] = 'value';
+                return null;
+            };
+
+            // When the hook runs it
+            // Then it throws, since a write to the view would never reach Onyx
+            expect(() => renderHook(() => useOnyxState(write))).toThrow('read-only');
+        });
+
         it('should throw when the state view is read after the selector returned', async () => {
             // Given a state view that outlived its selector run, as a closure returned by the selector would hold it
             await Onyx.set(ONYXKEYS.TEST_KEY, 'value');

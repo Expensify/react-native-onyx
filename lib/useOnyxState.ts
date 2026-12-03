@@ -1,31 +1,17 @@
 import {deepEqual} from 'fast-equals';
 import {useCallback, useEffect, useMemo, useRef, useSyncExternalStore} from 'react';
 
-import type {CollectionKeyBase, KeyValueMapping, OnyxCollection, OnyxKey, OnyxValue} from './types';
+import type {OnyxKey, OnyxValue} from './types';
 
+import DependencyTrackingOnyxStateView from './DependencyTrackingOnyxStateView';
 import cache from './OnyxCache';
+import type {OnyxState} from './OnyxStateView';
 import onyxSubscriptionManager from './OnyxSubscriptionManager';
 import type {Subscription} from './OnyxSubscriptionManager';
 import OnyxUtils from './OnyxUtils';
 
-/** Every key, mapped to what `getState` returns for it. */
-type OnyxKeysView = {
-    readonly [K in OnyxKey]: OnyxValue<K>;
-};
-
-/**
- * Read-only view over the Onyx state. Reading a key returns what `getState` returns: the frozen
- * snapshot for a collection key, the cached value for a single key, `undefined` when absent.
- *
- * Collection roots are declared on top of `OnyxKeysView`. Without them TypeScript types a root such
- * as `report_` as a single member. With no `CustomTypeOptions` every key is `unknown`, so the roots
- * are skipped.
- */
-type OnyxStateView = string extends CollectionKeyBase
-    ? OnyxKeysView
-    : OnyxKeysView & {
-          readonly [K in CollectionKeyBase]: OnyxCollection<KeyValueMapping[K]>;
-      };
+/** The `state` a `useOnyxState` selector reads from. See `OnyxState`. */
+type OnyxStateView = OnyxState;
 
 type UseOnyxStateSelector<TReturnValue> = (state: OnyxStateView) => TReturnValue;
 
@@ -41,90 +27,50 @@ type UseOnyxStateOptions<TReturnValue> = {
     selectorEquality?: (a: TReturnValue, b: TReturnValue) => boolean;
 };
 
-/** Collects the keys the running selector reads from the state view and their values, `null` when nothing is recording. */
-let activeRecorder: Map<OnyxKey, OnyxValue<OnyxKey>> | null = null;
+/** Shared by every hook: a selector runs to completion before another one starts. */
+const stateView = new DependencyTrackingOnyxStateView();
 
-/**
- * Reads `key` from the store and records it as a dependency of the running selector. Throws when no
- * selector is running.
- */
-function readAndRecord(key: OnyxKey): OnyxValue<OnyxKey> {
-    if (activeRecorder === null) {
-        throw new Error(`useOnyxState: "${key}" was read from the state view outside a selector. Read every key while the selector runs.`);
-    }
-    const value = cache.getState(key);
-    activeRecorder.set(key, value);
-    return value;
-}
-
-/** A key list cannot be recorded as a dependency, so enumerating would answer once and never update. */
-function throwOnEnumeration(): never {
-    throw new Error('useOnyxState: the state view cannot be enumerated. Read keys by name, or read a collection key to get all its members.');
-}
-
-/** Read-only Proxy over the store that records every key read through it. */
-const liveStateView = new Proxy<Record<string, never>>(
-    {},
-    {
-        get(_target, prop) {
-            if (typeof prop !== 'string') {
-                return undefined;
-            }
-            return readAndRecord(prop);
-        },
-        set() {
-            // Read-only: the selector must not mutate the view.
-            return false;
-        },
-        deleteProperty() {
-            // Read-only: the selector must not mutate the view.
-            return false;
-        },
-        has(_target, prop) {
-            if (typeof prop !== 'string') {
-                return false;
-            }
-            return readAndRecord(prop) !== undefined;
-        },
-        ownKeys: throwOnEnumeration,
-        getOwnPropertyDescriptor: throwOnEnumeration,
-    },
-) as OnyxStateView;
+const NO_READS: ReadonlyMap<OnyxKey, OnyxValue<OnyxKey>> = new Map();
 
 type SnapshotCache<TValue> = {
     value: TValue;
     selector: UseOnyxStateSelector<TValue>;
     selectorEquality: (a: TValue, b: TValue) => boolean;
-    /** The keys that were read in the selector run that produced `value`. Same reference while the set is unchanged. */
-    deps: readonly OnyxKey[];
-    depValues: Array<OnyxValue<OnyxKey>>;
+    /** The keys that were read in the selector run that produced `value`, with the values it read. */
+    readValues: ReadonlyMap<OnyxKey, OnyxValue<OnyxKey>>;
 };
 
-/** Runs the selector with `liveStateView` recording, and returns the keys it read with their values. */
-function recordReads<TValue>(run: () => TValue): {output: TValue; reads: Map<OnyxKey, OnyxValue<OnyxKey>>} {
-    const reads = new Map<OnyxKey, OnyxValue<OnyxKey>>();
-    const outerRecorder = activeRecorder;
-    activeRecorder = reads;
-    try {
-        return {output: run(), reads};
-    } finally {
-        activeRecorder = outerRecorder;
+/** True when `a` and `b` hold the same keys. */
+function hasSameKeys(a: ReadonlyMap<OnyxKey, unknown>, b: ReadonlyMap<OnyxKey, unknown>): boolean {
+    if (a.size !== b.size) {
+        return false;
     }
-}
-
-/** True when `recorded` holds exactly the keys in `keys`. */
-function isSameKeySet(keys: readonly OnyxKey[], recorded: Map<OnyxKey, OnyxValue<OnyxKey>>): boolean {
-    return keys.length === recorded.size && keys.every((key) => recorded.has(key));
-}
-
-/** True when every dep still reads as the same reference it had when `depValues` was taken. */
-function areDepValuesUnchanged(deps: readonly OnyxKey[], depValues: Array<OnyxValue<OnyxKey>>): boolean {
-    for (let i = 0; i < deps.length; i++) {
-        if (!Object.is(cache.getState(deps[i]), depValues[i])) {
+    for (const key of a.keys()) {
+        if (!b.has(key)) {
             return false;
         }
     }
     return true;
+}
+
+/** True when every key still reads as the same reference it had when it was read. */
+function areReadValuesUnchanged(readValues: ReadonlyMap<OnyxKey, OnyxValue<OnyxKey>>): boolean {
+    for (const [key, value] of readValues) {
+        if (!Object.is(cache.getState(key), value)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** True when `output` is one of the values the selector read. */
+function isReadValue(readValues: ReadonlyMap<OnyxKey, OnyxValue<OnyxKey>>, output: unknown): boolean {
+    for (const value of readValues.values()) {
+        if (value === output) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -143,11 +89,11 @@ function defaultSelectorEquality<TValue>(a: TValue, b: TValue): boolean {
  * selector read from the store, say a whole collection, is settled by `===` under the default
  * equality.
  */
-function isOutputEqual<TValue>(previousOutput: TValue, output: TValue, depValues: Array<OnyxValue<OnyxKey>>, selectorEquality: (a: TValue, b: TValue) => boolean): boolean {
+function isOutputEqual<TValue>(previousOutput: TValue, output: TValue, readValues: ReadonlyMap<OnyxKey, OnyxValue<OnyxKey>>, selectorEquality: (a: TValue, b: TValue) => boolean): boolean {
     if (Object.is(previousOutput, output)) {
         return true;
     }
-    if (selectorEquality === defaultSelectorEquality && typeof output === 'object' && output !== null && depValues.includes(output)) {
+    if (selectorEquality === defaultSelectorEquality && typeof output === 'object' && output !== null && isReadValue(readValues, output)) {
         return false;
     }
     return selectorEquality(previousOutput, output);
@@ -190,19 +136,23 @@ function useOnyxState<TReturnValue>(selector: UseOnyxStateSelector<TReturnValue>
     // calls the latest one, so the snapshotter below can use the current `selector` without a ref.
     const subscribe = useCallback((onStoreChange: () => void) => {
         // React subscribes after the commit, so the snapshot behind the committed value is already there.
-        let keys = committedSnapshotterRef.current?.peek()?.deps ?? [];
-        let subscription: Subscription | null = onyxSubscriptionManager.subscribe(keys, handleStoreChange);
+        let subscribedReads = committedSnapshotterRef.current?.peek()?.readValues ?? NO_READS;
+        let subscription: Subscription | null = onyxSubscriptionManager.subscribe([...subscribedReads.keys()], handleStoreChange);
 
         // Subscribes to keys the selector's latest run started reading and unsubscribes from keys it stopped reading.
         function syncKeys() {
             const lastSnapshot = committedSnapshotterRef.current?.peek() ?? null;
-            if (subscription === null || lastSnapshot === null || keys === lastSnapshot.deps) {
+            if (subscription === null || lastSnapshot === null || subscribedReads === lastSnapshot.readValues) {
                 return;
             }
-            keys = lastSnapshot.deps;
-            subscription.updateDeps(keys);
+            const previousReads = subscribedReads;
+            subscribedReads = lastSnapshot.readValues;
+            if (hasSameKeys(previousReads, subscribedReads)) {
+                return;
+            }
+            subscription.updateDeps([...subscribedReads.keys()]);
             // A write that landed on a newly read key before this point fired nobody.
-            if (!areDepValuesUnchanged(keys, lastSnapshot.depValues)) {
+            if (!areReadValuesUnchanged(subscribedReads)) {
                 handleStoreChange();
             }
         }
@@ -250,20 +200,17 @@ function useOnyxState<TReturnValue>(selector: UseOnyxStateSelector<TReturnValue>
             // every dep are the same references as last time, the output can't differ, so skip the selector
             // and its reads through the state view. A parent re-rendering a list of rows otherwise re-runs
             // every row's selector.
-            if (previous !== null && previous.selector === selector && previous.selectorEquality === selectorEquality && areDepValuesUnchanged(previous.deps, previous.depValues)) {
+            if (previous !== null && previous.selector === selector && previous.selectorEquality === selectorEquality && areReadValuesUnchanged(previous.readValues)) {
                 own.last = previous;
                 return previous.value;
             }
 
-            const {output, reads} = recordReads(() => selector(liveStateView));
-            // Keep the previous array while the set is unchanged, so `syncKeys` can tell by reference.
-            const deps = previous !== null && isSameKeySet(previous.deps, reads) ? previous.deps : [...reads.keys()];
-            const depValues = deps.map((dep) => reads.get(dep));
+            const {output, reads: readValues} = stateView.track(selector);
 
             // Hand back the previous reference when the output is equal, so React bails out via `===`
             // and an unchanged store keeps returning the same value even as `getSnapshot`'s identity moves.
-            const value = previous !== null && isOutputEqual(previous.value, output, depValues, selectorEquality) ? previous.value : output;
-            own.last = {value, selector, selectorEquality, deps, depValues};
+            const value = previous !== null && isOutputEqual(previous.value, output, readValues, selectorEquality) ? previous.value : output;
+            own.last = {value, selector, selectorEquality, readValues};
             return value;
         }
 
