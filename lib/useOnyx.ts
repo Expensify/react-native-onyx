@@ -8,8 +8,6 @@ import cache from './OnyxCache';
 import onyxSubscriptionManager from './OnyxSubscriptionManager';
 import OnyxUtils from './OnyxUtils';
 
-function noop() {}
-
 type UseOnyxSelector<TKey extends OnyxKey, TReturnValue = OnyxValue<TKey>> = (data: OnyxValue<TKey> | undefined) => TReturnValue;
 
 type UseOnyxOptions<TKey extends OnyxKey, TReturnValue> = {
@@ -40,7 +38,8 @@ function isOnyxInitialised(): boolean {
  * would never hear about the stored value. Re-render once init lands, even when the key's value is unchanged.
  */
 function subscribeToInit(onStoreChange: () => void): () => void {
-    return OnyxUtils.scheduleHydrationNotification(onStoreChange) ?? noop;
+    const cancelHydrationNotification = OnyxUtils.scheduleHydrationNotification(onStoreChange);
+    return () => cancelHydrationNotification?.();
 }
 
 /**
