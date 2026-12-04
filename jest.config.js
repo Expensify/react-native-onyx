@@ -14,7 +14,7 @@ module.exports = {
     setupFiles: ['fake-indexeddb/auto'],
     setupFilesAfterEnv: ['./jestSetup.js'],
     testTimeout: 60000,
-    transformIgnorePatterns: ['node_modules/(?!((@)?react-native|@ngneat/falso|uuid)/)'],
+    transformIgnorePatterns: ['node_modules/(?!((@)?react-native|react-native-nitro-sqlite|@ngneat/falso|uuid)/)'],
     testSequencer: './jest-sequencer.js',
     moduleNameMapper: {
         // Redirect all imports of OnyxMerge to its web version during unit tests.
