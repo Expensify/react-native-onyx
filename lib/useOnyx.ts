@@ -1,8 +1,7 @@
 import {deepEqual} from 'fast-equals';
-import {useCallback, useEffect, useMemo, useRef, useSyncExternalStore} from 'react';
+import {useCallback, useMemo, useSyncExternalStore} from 'react';
 import {useSyncExternalStoreWithSelector} from 'use-sync-external-store/with-selector';
 
-import type {ValueOf} from 'type-fest';
 import type {OnyxKey, OnyxValue} from './types';
 
 import cache from './OnyxCache';
@@ -20,8 +19,7 @@ type UseOnyxOptions<TKey extends OnyxKey, TReturnValue> = {
 };
 
 /**
- * `loading` while the key's first value is still on its way: `Onyx.init` hasn't hydrated the cache yet,
- * or nothing is cached and a merge is in flight. `loaded` otherwise.
+ * `loading` until `Onyx.init` has hydrated the cache, `loaded` afterwards.
  */
 type FetchStatus = 'loading' | 'loaded';
 
@@ -36,50 +34,23 @@ function isOnyxInitialised(): boolean {
 }
 
 /**
- * What can be said about a key's value, as a single value so that init finishing re-renders a
- * subscriber even when its key has no value and nothing else about it changed.
+ * `Onyx.init` hydrates the cache without notifying anyone, so a subscriber that mounted before it finished
+ * would never hear about the stored value. Re-render once init lands, even when the key's value is unchanged.
  */
-const AVAILABILITY = {
-    /** `Onyx.init` hasn't hydrated the cache yet, so nothing can be said about the key. */
-    UNKNOWN: 0,
-    /** The cache is hydrated and the key has no value. */
-    ABSENT: 1,
-    /** The cache is hydrated and the key has a value. */
-    PRESENT: 2,
-} as const;
-
-type Availability = ValueOf<typeof AVAILABILITY>;
-
-function getAvailability(key: OnyxKey): Availability {
-    if (!isOnyxInitialised()) {
-        return AVAILABILITY.UNKNOWN;
-    }
-    return cache.hasCacheForKey(key) ? AVAILABILITY.PRESENT : AVAILABILITY.ABSENT;
+function subscribeToInit(onStoreChange: () => void): () => void {
+    const cancelHydrationNotification = OnyxUtils.scheduleHydrationNotification(onStoreChange);
+    return () => cancelHydrationNotification?.();
 }
 
 /**
  * Subscribes a component to an Onyx key, re-rendering when the value changes (for a collection key,
  * when any member changes; the value is the frozen collection object). Returns `[value, {status}]`,
- * `status` `loading` until the key's first value can be known.
+ * `status` `loading` until `Onyx.init` has hydrated the cache.
  */
 function useOnyx<TKey extends OnyxKey, TReturnValue = OnyxValue<TKey>>(key: TKey, options?: UseOnyxOptions<TKey, TReturnValue>): UseOnyxResult<TReturnValue> {
     const selector = options?.selector;
 
-    // First-render marker for the loading gate below.
-    const connectedKeyRef = useRef<OnyxKey | null>(null);
-
-    const subscribe = useCallback(
-        (onStoreChange: () => void) => {
-            const {unsubscribe} = onyxSubscriptionManager.subscribe(key, onStoreChange);
-            const cancelHydrationNotification = OnyxUtils.scheduleHydrationNotification(onStoreChange);
-
-            return () => {
-                cancelHydrationNotification?.();
-                unsubscribe();
-            };
-        },
-        [key],
-    );
+    const subscribe = useCallback((onStoreChange: () => void) => onyxSubscriptionManager.subscribe(key, onStoreChange).unsubscribe, [key]);
     const getSnapshot = useCallback(() => cache.getState(key) as OnyxValue<TKey> | undefined, [key]);
 
     const select = useCallback((data: OnyxValue<TKey> | undefined): TReturnValue | undefined => (selector ? selector(data) : (data as TReturnValue | undefined)) ?? undefined, [selector]);
@@ -89,28 +60,13 @@ function useOnyx<TKey extends OnyxKey, TReturnValue = OnyxValue<TKey>>(key: TKey
 
     const value = useSyncExternalStoreWithSelector<OnyxValue<TKey> | undefined, TReturnValue | undefined>(subscribe, getSnapshot, undefined, select, isEqual);
 
-    // Reactive availability, so the first value landing re-renders even when the selector output is unchanged.
-    const availability = useSyncExternalStore(subscribe, () => getAvailability(key));
-    const isCached = availability === AVAILABILITY.PRESENT;
+    const isInitialised = useSyncExternalStore(subscribeToInit, isOnyxInitialised);
 
-    // Loading while a first value is still on its way: init hasn't hydrated yet, or nothing is cached
-    // and a merge is in flight.
-    // eslint-disable-next-line react-hooks/refs
-    const isLoading = !isOnyxInitialised() || (connectedKeyRef.current !== key && !isCached && OnyxUtils.hasPendingMergeForKey(key));
-    const loadingStatus: FetchStatus = isLoading ? 'loading' : 'loaded';
+    // Until init has hydrated the cache, the key's value isn't known yet.
+    const result = isInitialised ? (value as NonNullable<TReturnValue> | undefined) : undefined;
+    const status: FetchStatus = isInitialised ? 'loaded' : 'loading';
 
-    // Only advance the marker once a value exists, so an unrelated re-render can't end loading early.
-    useEffect(() => {
-        if (!isCached) {
-            return;
-        }
-        connectedKeyRef.current = key;
-    }, [isCached, key]);
-
-    // Blank the value while loading: the pending merge isn't in cache yet.
-    const result = isLoading ? undefined : (value as NonNullable<TReturnValue> | undefined);
-
-    return useMemo<UseOnyxResult<TReturnValue>>(() => [result, {status: loadingStatus}], [result, loadingStatus]);
+    return useMemo<UseOnyxResult<TReturnValue>>(() => [result, {status}], [result, status]);
 }
 
 export default useOnyx;

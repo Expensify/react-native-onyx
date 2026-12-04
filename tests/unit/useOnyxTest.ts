@@ -221,7 +221,7 @@ describe('useOnyx', () => {
             expect(result.current[1].status).toEqual('loaded');
         });
 
-        it('should keep reporting loading for a key another tab removed while a merge to it is pending', async () => {
+        it('should deliver a pending merge for a key another tab removed', async () => {
             const syncCallback = (StorageMock.keepInstancesSync as jest.Mock).mock.calls.at(-1)?.[0];
             expect(syncCallback).toBeDefined();
 
@@ -232,9 +232,8 @@ describe('useOnyx', () => {
 
             const {result} = renderHook(() => useOnyx(ONYXKEYS.TEST_KEY));
 
-            // Same as after a local removal: the pending merge keeps the hook loading until it lands.
             expect(result.current[0]).toBeUndefined();
-            expect(result.current[1].status).toEqual('loading');
+            expect(result.current[1].status).toEqual('loaded');
 
             await act(async () => waitForPromisesToResolve());
 
@@ -242,7 +241,7 @@ describe('useOnyx', () => {
             expect(result.current[1].status).toEqual('loaded');
         });
 
-        it('should keep reporting loading for a known-empty key another tab removed while a merge to it is pending', async () => {
+        it('should deliver a pending merge for a known-empty key another tab removed', async () => {
             const syncCallback = (StorageMock.keepInstancesSync as jest.Mock).mock.calls.at(-1)?.[0];
             expect(syncCallback).toBeDefined();
 
@@ -254,10 +253,10 @@ describe('useOnyx', () => {
             Onyx.merge(ONYXKEYS.TEST_KEY, 'after');
             const {result} = renderHook(() => useOnyx(ONYXKEYS.TEST_KEY));
 
-            // Then the subscriber waits for the merge instead of seeing a loaded key with no value
             expect(result.current[0]).toBeUndefined();
-            expect(result.current[1].status).toEqual('loading');
+            expect(result.current[1].status).toEqual('loaded');
 
+            // Then the subscriber receives the merged value once it lands
             await act(async () => waitForPromisesToResolve());
 
             expect(result.current[0]).toEqual('after');
@@ -272,27 +271,11 @@ describe('useOnyx', () => {
             const {result} = renderHook(() => useOnyx(ONYXKEYS.TEST_KEY));
 
             expect(result.current[0]).toBeUndefined();
-            expect(result.current[1].status).toEqual('loading');
+            expect(result.current[1].status).toEqual('loaded');
 
             await act(async () => waitForPromisesToResolve());
 
             expect(result.current[0]).toEqual('test3');
-            expect(result.current[1].status).toEqual('loaded');
-        });
-
-        it('should transition to loaded after a pending merge lands even when the selector output is unchanged', async () => {
-            Onyx.merge(ONYXKEYS.TEST_KEY, {done: true});
-
-            // Identical selector output before/after load would dedupe the load re-render and strand `loading`.
-            const selector = (() => 'same') as UseOnyxSelector<OnyxKey, string>;
-            const {result} = renderHook(() => useOnyx(ONYXKEYS.TEST_KEY, {selector}));
-
-            expect(result.current[0]).toBeUndefined();
-            expect(result.current[1].status).toEqual('loading');
-
-            await act(async () => waitForPromisesToResolve());
-
-            expect(result.current[0]).toEqual('same');
             expect(result.current[1].status).toEqual('loaded');
         });
 
@@ -1011,10 +994,8 @@ describe('useOnyx', () => {
         });
     });
 
-    // Regression coverage for Expensify/App#87850 ("[Onyx] Fix extra mount render introduced in useOnyx v3.0.59").
-    // The bug: `subscribe` unconditionally reset `resultRef.current` to a fresh tuple, including on initial mount.
-    // `useSyncExternalStore` then observed a different snapshot reference post-subscribe and scheduled an extra
-    // render per `useOnyx` hook. The fix guards the reset behind `hasMountedRef` so it only runs on re-subscription.
+    // Regression coverage for Expensify/App#87850 ("[Onyx] Fix extra mount render introduced in useOnyx v3.0.59"):
+    // subscribing on mount must not make `useOnyx` render a second time.
     describe('initial mount render count', () => {
         it('should render only once when the key has a value already in Onyx cache', async () => {
             await Onyx.set(ONYXKEYS.TEST_KEY, 'cached_value');
@@ -1035,22 +1016,7 @@ describe('useOnyx', () => {
     });
 
     describe('loading status', () => {
-        it('should report loading while a pending merge is in flight, then loaded once it resolves', async () => {
-            Onyx.merge(ONYXKEYS.TEST_KEY, 'test1');
-            Onyx.merge(ONYXKEYS.TEST_KEY, 'test2');
-            Onyx.merge(ONYXKEYS.TEST_KEY, 'test3');
-
-            const {result} = renderHook(() => useOnyx(ONYXKEYS.TEST_KEY));
-
-            expect(result.current[1].status).toEqual('loading');
-
-            await act(async () => waitForPromisesToResolve());
-
-            expect(result.current[0]).toEqual('test3');
-            expect(result.current[1].status).toEqual('loaded');
-        });
-
-        it('should report loaded immediately for a cached value with no pending merge', async () => {
+        it('should report loaded immediately for a cached value', async () => {
             Onyx.set(ONYXKEYS.TEST_KEY, 'cached');
 
             const {result} = renderHook(() => useOnyx(ONYXKEYS.TEST_KEY));
@@ -1069,8 +1035,7 @@ describe('useOnyx', () => {
             expect(result.current[0]).toEqual('existing');
             expect(result.current[1].status).toEqual('loaded');
 
-            // A merge queued after the hook has connected is an optimistic update, so status must stay loaded
-            // so already-shown data is never blanked mid-interaction.
+            // Already-shown data is never blanked mid-interaction.
             await act(async () => {
                 Onyx.merge(ONYXKEYS.TEST_KEY, 'updated');
                 await waitForPromisesToResolve();
@@ -1087,8 +1052,7 @@ describe('useOnyx', () => {
             await act(async () => waitForPromisesToResolve());
             expect(result.current[1].status).toEqual('loaded');
 
-            // Clear the value and queue a merge to repopulate it. The hook has already connected, so this is
-            // not a first connection and status must stay loaded; a value going away does not re-trigger loading.
+            // A value going away and a merge repopulating it don't re-trigger loading.
             await act(async () => {
                 Onyx.set(ONYXKEYS.TEST_KEY, null);
                 Onyx.merge(ONYXKEYS.TEST_KEY, 'again');
@@ -1098,7 +1062,7 @@ describe('useOnyx', () => {
             expect(result.current[1].status).toEqual('loaded');
         });
 
-        it('should report loading with a selector while a merge is pending, then return the selected value', async () => {
+        it('should report loaded with a selector while a merge is pending, then return the selected value', async () => {
             const selector = ((entry: OnyxEntry<{id: string}>) => entry?.id) as UseOnyxSelector<OnyxKey, string | undefined>;
 
             Onyx.merge(ONYXKEYS.TEST_KEY, {id: 'abc'});
@@ -1106,7 +1070,7 @@ describe('useOnyx', () => {
             const {result} = renderHook(() => useOnyx(ONYXKEYS.TEST_KEY, {selector}));
 
             expect(result.current[0]).toBeUndefined();
-            expect(result.current[1].status).toEqual('loading');
+            expect(result.current[1].status).toEqual('loaded');
 
             await act(async () => waitForPromisesToResolve());
 
@@ -1224,6 +1188,21 @@ describe('useOnyx', () => {
             await act(async () => waitForPromisesToResolve());
 
             // Then it reports loaded with no value, rather than sitting on a skeleton forever
+            expect(result.current[0]).toBeUndefined();
+            expect(result.current[1].status).toEqual('loaded');
+        });
+
+        it('should stop reporting loading once init finishes, even when the selector output is unchanged', async () => {
+            // Given a subscriber whose selector returns the same output whatever the key holds
+            const selector = (() => undefined) as UseOnyxSelector<OnyxKey, undefined>;
+            const {result} = renderHook(() => useOnyx(ONYXKEYS.TEST_KEY, {selector}));
+            expect(result.current[1].status).toEqual('loading');
+
+            // When init finishes
+            Onyx.init({keys: ONYXKEYS});
+            await act(async () => waitForPromisesToResolve());
+
+            // Then it still re-renders to report loaded
             expect(result.current[0]).toBeUndefined();
             expect(result.current[1].status).toEqual('loaded');
         });
