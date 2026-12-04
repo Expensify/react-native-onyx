@@ -821,6 +821,29 @@ function prepareKeyValuePairsForStorage(
 }
 
 /**
+ * Splits prepared key-value pairs into the ones whose value differs from the cached value and the keys whose value is
+ * deep-equal to it, using the same `cache.hasValueChanged()` check as `setWithRetry`.
+ *
+ * Bulk set paths keep the cached object for the unchanged keys instead of replacing it with an equal copy, so
+ * reference-based consumers (subscribers, derived values, React) see no change for them. Pass the pairs returned by
+ * `prepareKeyValuePairsForStorage()`, so the comparison uses the value the cache would actually hold (without nested nulls).
+ */
+function partitionPairsByCacheChange(pairs: StorageKeyValuePair[]): {changedPairs: StorageKeyValuePair[]; unchangedKeys: Set<OnyxKey>} {
+    const changedPairs: StorageKeyValuePair[] = [];
+    const unchangedKeys = new Set<OnyxKey>();
+
+    for (const pair of pairs) {
+        if (cache.hasValueChanged(pair[0], pair[1])) {
+            changedPairs.push(pair);
+        } else {
+            unchangedKeys.add(pair[0]);
+        }
+    }
+
+    return {changedPairs, unchangedKeys};
+}
+
+/**
  * Merges an array of changes with an existing value or creates a single change.
  *
  * @param changes Array of changes that should be merged
@@ -1226,11 +1249,20 @@ function multiSetWithRetry(data: OnyxMultiSetInput, retryAttempt?: number): Prom
         }
     >();
 
+    const unchangedKeys = new Set<OnyxKey>();
+
     for (const [key, value] of keyValuePairsToSet) {
         // When we use multiSet to set a key we want to clear the current delta changes from Onyx.merge that were queued
         // before the value was set. If Onyx.merge is currently reading the old value from storage, it will then not apply the changes.
         if (OnyxUtils.hasPendingMergeForKey(key)) {
             delete OnyxUtils.getMergeQueue()[key];
+        }
+
+        // Like setWithRetry, a value deep-equal to the cached one keeps the cached object and is neither
+        // re-cached nor notified, so reference-based consumers see no change for it.
+        if (!cache.hasValueChanged(key, value)) {
+            unchangedKeys.add(key);
+            continue;
         }
 
         const collectionKey = OnyxKeys.getCollectionKey(key);
@@ -1292,7 +1324,12 @@ function multiSetWithRetry(data: OnyxMultiSetInput, retryAttempt?: number): Prom
     const keyValuePairsToStore = keyValuePairsToSet.filter((keyValuePair) => {
         const [key] = keyValuePair;
         // Filter out the RAM-only key value pairs, as they should not be saved to storage
-        return !OnyxKeys.isRamOnlyKey(key);
+        if (OnyxKeys.isRamOnlyKey(key)) {
+            return false;
+        }
+        // Unchanged values are already in storage, so writing them again is redundant. On a retry the cache
+        // already holds the new values (every key looks unchanged), so storage must still get the full write.
+        return !!retryAttempt || !unchangedKeys.has(key);
     });
     const keysToRemoveFromStorage = keysToRemove.filter((key) => !OnyxKeys.isRamOnlyKey(key));
 
@@ -1375,13 +1412,22 @@ function setCollectionWithRetry<TKey extends CollectionKeyBase>({collectionKey, 
         // Capture the previous collection before cache mutations so notifyCollection() can diff removed members.
         const previousCollection = OnyxUtils.getCachedCollection(collectionKey);
 
-        for (const [key, value] of keyValuePairs) cache.set(key, value);
+        // Members deep-equal to their cached value keep the cached object and are left out of the notification.
+        const {changedPairs, unchangedKeys} = partitionPairsByCacheChange(keyValuePairs);
+
+        for (const [key, value] of changedPairs) cache.set(key, value);
         for (const key of keysToRemove) cache.drop(key);
 
         // Skip subscriber notification on retry — already notified on attempt 0.
         if (!retryAttempt) {
             // Removed members are notified as undefined, matching mergeCollection/multiSet.
-            const partialForNotify = Object.fromEntries(Object.entries(mutableCollection).map(([key, value]) => [key, value ?? undefined]));
+            const partialForNotify: OnyxInputKeyValueMapping = {};
+            for (const [key, value] of Object.entries(mutableCollection)) {
+                if (unchangedKeys.has(key)) {
+                    continue;
+                }
+                partialForNotify[key] = value ?? undefined;
+            }
             notifyCollection(collectionKey, partialForNotify, previousCollection);
         }
 
@@ -1393,9 +1439,13 @@ function setCollectionWithRetry<TKey extends CollectionKeyBase>({collectionKey, 
 
         const inFlightKeys = new Set<OnyxKey>(keyValuePairs.map(([key]) => key));
 
+        // Unchanged members are already in storage, so they are skipped. On a retry the cache already holds
+        // the new values (every member looks unchanged), so storage must still get the full write.
+        const keyValuePairsToStore = retryAttempt ? keyValuePairs : changedPairs;
+
         // One batched removal = one cross-tab sync event instead of one per key. A failed removal is
         // logged, not retried — keysToRemove cannot be re-derived after the cache update.
-        const storagePromises = [Storage.multiSet(keyValuePairs)];
+        const storagePromises = [Storage.multiSet(keyValuePairsToStore)];
         if (keysToRemove.length > 0) {
             storagePromises.push(Storage.removeItems(keysToRemove).catch((error) => Logger.logAlert(`setCollection failed to remove keys from storage. Error: ${error}`)));
         }
@@ -1663,13 +1713,22 @@ function partialSetCollection<TKey extends CollectionKeyBase>({collectionKey, co
         // Capture the previous collection before cache mutations so notifyCollection() can diff removed members.
         const previousCollection = getCachedCollection(collectionKey, existingKeys);
 
-        for (const [key, value] of keyValuePairs) cache.set(key, value);
+        // Members deep-equal to their cached value keep the cached object and are left out of the notification.
+        const {changedPairs, unchangedKeys} = partitionPairsByCacheChange(keyValuePairs);
+
+        for (const [key, value] of changedPairs) cache.set(key, value);
         for (const key of keysToRemove) cache.drop(key);
 
         // Skip subscriber notification on retry — already notified on attempt 0.
         if (!retryAttempt) {
             // Removed members are notified as undefined, matching mergeCollection/multiSet.
-            const partialForNotify = Object.fromEntries(Object.entries(mutableCollection).map(([key, value]) => [key, value ?? undefined]));
+            const partialForNotify: OnyxInputKeyValueMapping = {};
+            for (const [key, value] of Object.entries(mutableCollection)) {
+                if (unchangedKeys.has(key)) {
+                    continue;
+                }
+                partialForNotify[key] = value ?? undefined;
+            }
             notifyCollection(collectionKey, partialForNotify, previousCollection);
         }
 
@@ -1680,9 +1739,13 @@ function partialSetCollection<TKey extends CollectionKeyBase>({collectionKey, co
 
         const inFlightKeys = new Set<OnyxKey>(keyValuePairs.map(([key]) => key));
 
+        // Unchanged members are already in storage, so they are skipped. On a retry the cache already holds
+        // the new values (every member looks unchanged), so storage must still get the full write.
+        const keyValuePairsToStore = retryAttempt ? keyValuePairs : changedPairs;
+
         // One batched removal = one cross-tab sync event instead of one per key. A failed removal is
         // logged, not retried — keysToRemove cannot be re-derived after the cache update.
-        const storagePromises = [Storage.multiSet(keyValuePairs)];
+        const storagePromises = [Storage.multiSet(keyValuePairsToStore)];
         if (keysToRemove.length > 0) {
             storagePromises.push(Storage.removeItems(keysToRemove).catch((error) => Logger.logAlert(`setCollection failed to remove keys from storage. Error: ${error}`)));
         }
