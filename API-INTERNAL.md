@@ -39,6 +39,9 @@ is reused by every connection.</p>
 <dt><a href="#getDeferredInitTask">getDeferredInitTask()</a></dt>
 <dd><p>Getter - returns the deffered init task.</p>
 </dd>
+<dt><a href="#scheduleHydrationNotification">scheduleHydrationNotification()</a></dt>
+<dd><p>Signals a subscriber once after pending hydration, which fills the cache without notifying subscribers.</p>
+</dd>
 <dt><a href="#afterInit">afterInit(action)</a> ⇒</dt>
 <dd><p>Executes an action after Onyx has been initialized.
 If Onyx is already initialized, the action is executed immediately.
@@ -220,6 +223,12 @@ Getter - returns the default key state without nested nulls, cached so clear() r
 
 ## getDeferredInitTask()
 Getter - returns the deffered init task.
+
+**Kind**: global function  
+<a name="scheduleHydrationNotification"></a>
+
+## scheduleHydrationNotification()
+Signals a subscriber once after pending hydration, which fills the cache without notifying subscribers.
 
 **Kind**: global function  
 <a name="afterInit"></a>

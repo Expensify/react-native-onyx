@@ -4,8 +4,11 @@ import {useSyncExternalStoreWithSelector} from 'use-sync-external-store/with-sel
 
 import type {OnyxKey, OnyxValue} from './types';
 
+import cache from './OnyxCache';
 import onyxSubscriptionManager from './OnyxSubscriptionManager';
 import OnyxUtils from './OnyxUtils';
+
+function noop() {}
 
 type UseOnyxSelector<TKey extends OnyxKey, TReturnValue = OnyxValue<TKey>> = (data: OnyxValue<TKey> | undefined) => TReturnValue;
 
@@ -37,21 +40,7 @@ function isOnyxInitialised(): boolean {
  * would never hear about the stored value. Re-render once init lands, even when the key's value is unchanged.
  */
 function subscribeToInit(onStoreChange: () => void): () => void {
-    if (isOnyxInitialised()) {
-        return () => {};
-    }
-
-    let isActive = true;
-    OnyxUtils.getDeferredInitTask().promise.then(() => {
-        if (!isActive) {
-            return;
-        }
-        onStoreChange();
-    });
-
-    return () => {
-        isActive = false;
-    };
+    return OnyxUtils.scheduleHydrationNotification(onStoreChange) ?? noop;
 }
 
 /**
@@ -62,8 +51,8 @@ function subscribeToInit(onStoreChange: () => void): () => void {
 function useOnyx<TKey extends OnyxKey, TReturnValue = OnyxValue<TKey>>(key: TKey, options?: UseOnyxOptions<TKey, TReturnValue>): UseOnyxResult<TReturnValue> {
     const selector = options?.selector;
 
-    const subscribe = useCallback((onStoreChange: () => void) => onyxSubscriptionManager.subscribe(key, onStoreChange), [key]);
-    const getSnapshot = useCallback(() => onyxSubscriptionManager.getState(key) as OnyxValue<TKey> | undefined, [key]);
+    const subscribe = useCallback((onStoreChange: () => void) => onyxSubscriptionManager.subscribe(key, onStoreChange).unsubscribe, [key]);
+    const getSnapshot = useCallback(() => cache.getState(key) as OnyxValue<TKey> | undefined, [key]);
 
     const select = useCallback((data: OnyxValue<TKey> | undefined): TReturnValue | undefined => (selector ? selector(data) : (data as TReturnValue | undefined)) ?? undefined, [selector]);
 
