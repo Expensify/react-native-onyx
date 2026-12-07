@@ -140,6 +140,24 @@ function getDeferredInitTask(): DeferredTask {
     return deferredInitTask;
 }
 
+/** Signals a subscriber once after pending hydration, which fills the cache without notifying subscribers. */
+function scheduleHydrationNotification(notify: () => void): (() => void) | undefined {
+    if (deferredInitTask.isResolved) {
+        return undefined;
+    }
+
+    let isActive = true;
+    deferredInitTask.promise.then(() => {
+        if (isActive) {
+            notify();
+        }
+    });
+
+    return () => {
+        isActive = false;
+    };
+}
+
 /**
  * Executes an action after Onyx has been initialized.
  * If Onyx is already initialized, the action is executed immediately.
@@ -517,7 +535,7 @@ function notifyKey<TKey extends OnyxKey>(key: TKey, value: OnyxValue<TKey>): voi
     } else {
         cache.removeLastAccessedKey(key);
     }
-    onyxSubscriptionManager.notifyKey(key, value);
+    onyxSubscriptionManager.notifyKey(key);
 }
 
 /**
@@ -1785,6 +1803,7 @@ const OnyxUtils = {
     getDefaultKeyStates,
     getNullFreeDefaultKeyState,
     getDeferredInitTask,
+    scheduleHydrationNotification,
     afterInit,
     initStoreValues,
     sendActionToDevTools,
