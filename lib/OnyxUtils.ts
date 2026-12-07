@@ -1317,14 +1317,18 @@ function multiSetWithRetry(data: OnyxMultiSetInput, retryAttempt?: number): Prom
 
     const inFlightKeys = new Set<OnyxKey>(keyValuePairsToSet.map(([key]) => key));
 
+    // When every value is unchanged there is nothing to store, so the provider isn't called. Only a write that
+    // stored something is recorded as a success, because that success tells the circuit breaker storage has room.
+    const storagePromises: Array<Promise<void>> = [];
+    if (keyValuePairsToStore.length > 0) {
+        storagePromises.push(Storage.multiSet(keyValuePairsToStore).then(() => StorageCircuitBreaker.recordWriteSuccess()));
+    }
     // A failed removal is logged, not retried — keysToRemove cannot be re-derived after the cache update.
-    const storagePromises = [Storage.multiSet(keyValuePairsToStore)];
     if (keysToRemoveFromStorage.length > 0) {
         storagePromises.push(Storage.removeItems(keysToRemoveFromStorage).catch((error) => Logger.logAlert(`multiSet failed to remove keys from storage. Error: ${error}`)));
     }
 
     return Promise.all(storagePromises)
-        .then(() => StorageCircuitBreaker.recordWriteSuccess())
         .catch((error) => OnyxUtils.retryOperation(error, multiSetWithRetry, newData, retryAttempt, inFlightKeys))
         .then(() => {
             OnyxUtils.sendActionToDevTools(OnyxUtils.METHOD.MULTI_SET, undefined, newData);
@@ -1425,15 +1429,19 @@ function setCollectionWithRetry<TKey extends CollectionKeyBase>({collectionKey, 
         // the new values (every member looks unchanged), so storage must still get the full write.
         const keyValuePairsToStore = retryAttempt ? keyValuePairs : changedPairs;
 
+        // When every member is unchanged there is nothing to store, so the provider isn't called. Only a write that
+        // stored something is recorded as a success, because that success tells the circuit breaker storage has room.
+        const storagePromises: Array<Promise<void>> = [];
+        if (keyValuePairsToStore.length > 0) {
+            storagePromises.push(Storage.multiSet(keyValuePairsToStore).then(() => StorageCircuitBreaker.recordWriteSuccess()));
+        }
         // One batched removal = one cross-tab sync event instead of one per key. A failed removal is
         // logged, not retried — keysToRemove cannot be re-derived after the cache update.
-        const storagePromises = [Storage.multiSet(keyValuePairsToStore)];
         if (keysToRemove.length > 0) {
             storagePromises.push(Storage.removeItems(keysToRemove).catch((error) => Logger.logAlert(`setCollection failed to remove keys from storage. Error: ${error}`)));
         }
 
         return Promise.all(storagePromises)
-            .then(() => StorageCircuitBreaker.recordWriteSuccess())
             .catch((error) => OnyxUtils.retryOperation(error, setCollectionWithRetry, {collectionKey, collection}, retryAttempt, inFlightKeys))
             .then(() => {
                 OnyxUtils.sendActionToDevTools(OnyxUtils.METHOD.SET_COLLECTION, undefined, mutableCollection);
@@ -1725,15 +1733,19 @@ function partialSetCollection<TKey extends CollectionKeyBase>({collectionKey, co
         // the new values (every member looks unchanged), so storage must still get the full write.
         const keyValuePairsToStore = retryAttempt ? keyValuePairs : changedPairs;
 
+        // When every member is unchanged there is nothing to store, so the provider isn't called. Only a write that
+        // stored something is recorded as a success, because that success tells the circuit breaker storage has room.
+        const storagePromises: Array<Promise<void>> = [];
+        if (keyValuePairsToStore.length > 0) {
+            storagePromises.push(Storage.multiSet(keyValuePairsToStore).then(() => StorageCircuitBreaker.recordWriteSuccess()));
+        }
         // One batched removal = one cross-tab sync event instead of one per key. A failed removal is
         // logged, not retried — keysToRemove cannot be re-derived after the cache update.
-        const storagePromises = [Storage.multiSet(keyValuePairsToStore)];
         if (keysToRemove.length > 0) {
             storagePromises.push(Storage.removeItems(keysToRemove).catch((error) => Logger.logAlert(`setCollection failed to remove keys from storage. Error: ${error}`)));
         }
 
         return Promise.all(storagePromises)
-            .then(() => StorageCircuitBreaker.recordWriteSuccess())
             .catch((error) => retryOperation(error, partialSetCollection, {collectionKey, collection}, retryAttempt, inFlightKeys))
             .then(() => {
                 sendActionToDevTools(METHOD.SET_COLLECTION, undefined, mutableCollection);

@@ -1062,6 +1062,37 @@ describe('OnyxUtils', () => {
                 expect(await StorageMock.getItem(unchangedMemberKey)).toEqual({value: 'same'});
             });
         });
+
+        describe('a bulk set of only unchanged values does not record a storage write', () => {
+            const collectionKey = ONYXKEYS.COLLECTION.TEST_KEY;
+            const createCollection = () => ({
+                [`${collectionKey}1`]: {value: 'first'},
+                [`${collectionKey}2`]: {value: 'second'},
+            });
+
+            afterEach(() => {
+                jest.restoreAllMocks();
+            });
+
+            it.each([
+                ['Onyx.multiSet', () => Onyx.multiSet(createCollection())],
+                ['Onyx.setCollection', () => Onyx.setCollection(collectionKey, createCollection())],
+                ['OnyxUtils.partialSetCollection', () => OnyxUtils.partialSetCollection({collectionKey, collection: createCollection()})],
+            ])('%s', async (_name, write) => {
+                // Given cached members
+                await Onyx.multiSet(createCollection());
+                StorageMock.multiSet = jest.fn(originalMultiSet);
+                const recordWriteSuccessSpy = jest.spyOn(StorageCircuitBreaker, 'recordWriteSuccess');
+
+                // When a bulk set writes deep-equal copies of every member
+                await write();
+
+                // Then there is nothing to store, so storage isn't called. No write success is recorded either:
+                // after an eviction, the circuit breaker would take it as proof that storage has room again.
+                expect(StorageMock.multiSet).not.toHaveBeenCalled();
+                expect(recordWriteSuccessSpy).not.toHaveBeenCalled();
+            });
+        });
     });
 
     describe('mergeCollection pre-warm', () => {
