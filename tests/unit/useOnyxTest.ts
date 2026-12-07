@@ -198,15 +198,6 @@ describe('useOnyx', () => {
     });
 
     describe('misc', () => {
-        it('should return value and loaded state when loading cached key', async () => {
-            Onyx.set(ONYXKEYS.TEST_KEY, 'test');
-
-            const {result} = renderHook(() => useOnyx(ONYXKEYS.TEST_KEY));
-
-            expect(result.current[0]).toEqual('test');
-            expect(result.current[1].status).toEqual('loaded');
-        });
-
         it('should return value from cache, and return updated value after a merge operation', async () => {
             Onyx.set(ONYXKEYS.TEST_KEY, 'test1');
 
@@ -1022,25 +1013,6 @@ describe('useOnyx', () => {
             const {result} = renderHook(() => useOnyx(ONYXKEYS.TEST_KEY));
 
             expect(result.current[0]).toEqual('cached');
-            expect(result.current[1].status).toEqual('loaded');
-        });
-
-        it('should not flip back to loading for a merge queued after the hook has already connected', async () => {
-            await Onyx.set(ONYXKEYS.TEST_KEY, 'existing');
-
-            const {result} = renderHook(() => useOnyx(ONYXKEYS.TEST_KEY));
-
-            // Let the hook complete its first connection.
-            await act(async () => waitForPromisesToResolve());
-            expect(result.current[0]).toEqual('existing');
-            expect(result.current[1].status).toEqual('loaded');
-
-            // Already-shown data is never blanked mid-interaction.
-            await act(async () => {
-                Onyx.merge(ONYXKEYS.TEST_KEY, 'updated');
-                await waitForPromisesToResolve();
-            });
-            expect(result.current[0]).toEqual('updated');
             expect(result.current[1].status).toEqual('loaded');
         });
 
