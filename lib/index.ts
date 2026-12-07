@@ -24,10 +24,12 @@ import createCollectionSelector, {hasAnyTrueMemberResult} from './selectors/crea
 import type {CollectionSelectorOptions} from './selectors/createCollectionSelector';
 import createSharedSelector from './selectors/createSharedSelector';
 import type {SharedSelectorOptions} from './selectors/createSharedSelector';
+import type {OnyxStateView, UseOnyxStateOptions, UseOnyxStateSelector} from './useOnyxState';
+import useOnyxState from './useOnyxState';
 import type {OnyxSQLiteKeyValuePair} from './storage/providers/SQLiteProvider';
 
 export default Onyx;
-export {useOnyx, createCollectionSelector, createSharedSelector, hasAnyTrueMemberResult};
+export {useOnyx, useOnyxState, createCollectionSelector, createSharedSelector, hasAnyTrueMemberResult};
 export type {
     ConnectOptions,
     CustomTypeOptions,
@@ -52,6 +54,9 @@ export type {
     UseOnyxResult,
     Connection,
     UseOnyxOptions,
+    OnyxStateView,
+    UseOnyxStateOptions,
+    UseOnyxStateSelector,
     OnyxSQLiteKeyValuePair,
     CollectionSelectorOptions,
     SharedSelectorOptions,

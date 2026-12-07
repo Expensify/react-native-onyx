@@ -5,6 +5,8 @@ import utils from './utils';
 import type {FastMergeOptions} from './utils';
 import type {CollectionKeyBase, KeyValueMapping, NonUndefined, OnyxCollection, OnyxKey, OnyxValue} from './types';
 import OnyxKeys from './OnyxKeys';
+import * as Logger from './Logger';
+import Storage from './storage';
 
 /** Frozen object containing all collection members — safe to return by reference */
 type CollectionSnapshot = Readonly<NonUndefined<OnyxCollection<KeyValueMapping[OnyxKey]>>>;
@@ -72,6 +74,9 @@ class OnyxCache {
     /** List of keys that have been directly subscribed to or recently modified from least to most recent */
     private recentlyAccessedKeys = new Set<OnyxKey>();
 
+    /** Keys, or collection keys for members, already reported as cache misses this session */
+    private reportedCacheMisses = new Set<OnyxKey>();
+
     /** Frozen collection snapshots for structural sharing */
     private collectionSnapshots: Map<OnyxKey, CollectionSnapshot>;
 
@@ -128,6 +133,8 @@ class OnyxCache {
             'hasValueChanged',
             'getCollectionData',
             'getCollectionSnapshotChanges',
+            'getState',
+            'resetCacheMissReports',
         );
     }
 
@@ -635,6 +642,51 @@ class OnyxCache {
         }
 
         return snapshot;
+    }
+
+    /**
+     * Returns the frozen collection object for collection
+     * keys, the cached value for single keys, or `undefined` if not in cache.
+     */
+    getState<TKey extends OnyxKey>(key: TKey): OnyxValue<TKey> {
+        if (OnyxKeys.isCollectionKey(key)) {
+            return this.getCollectionData(key) as OnyxValue<TKey>;
+        }
+
+        const value = this.get(key) as OnyxValue<TKey>;
+        if (value === undefined) {
+            this.reportCacheMissIfStorageHasValue(key);
+        }
+
+        return value;
+    }
+
+    resetCacheMissReports(): void {
+        this.reportedCacheMisses.clear();
+    }
+
+    private reportCacheMissIfStorageHasValue(key: OnyxKey): void {
+        if (!this.storageKeys.has(key) || OnyxKeys.isRamOnlyKey(key) || this.hasNullishStorageKey(key) || this.hasRemovedInOtherInstanceKey(key)) {
+            return;
+        }
+
+        const reportKey = OnyxKeys.getCollectionKey(key) ?? key;
+        if (this.reportedCacheMisses.has(reportKey)) {
+            return;
+        }
+        this.reportedCacheMisses.add(reportKey);
+
+        Storage.getItem(key)
+            .then((value) => {
+                if (value === undefined || value === null) {
+                    return;
+                }
+
+                Logger.logHmmm(`Cache held no value for a key storage still has: ${reportKey}`);
+            })
+            .catch((error: unknown) => {
+                Logger.logInfo(`Could not check storage for a suspected cache miss on ${reportKey}. Error: ${String(error)}`);
+            });
     }
 }
 
