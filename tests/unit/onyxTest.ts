@@ -1727,6 +1727,27 @@ describe('Onyx', () => {
         expect(callback.mock.calls.at(-1)?.[0]).toEqual({[snapshot1]: {data: {[cat]: {name: 'Kitty'}}}});
     });
 
+    it('should not recreate a cleared Snapshot when the same update batch also clears Onyx', async () => {
+        const cat = `${ONYX_KEYS.COLLECTION.ANIMALS}cat`;
+        const snapshot1 = `${ONYX_KEYS.COLLECTION.SNAPSHOT}1`;
+
+        // Given a snapshot holding search info and a copy of a key's data
+        await Onyx.set(cat, {name: 'Fluffy'});
+        await Onyx.set(snapshot1, {search: {count: 1}, data: {[cat]: {name: 'Fluffy'}}});
+
+        // When one batch updates that key and clears Onyx, like a CloseAccount response
+        await Onyx.update([
+            {key: cat, value: {name: 'Kitty'}, onyxMethod: Onyx.METHOD.SET},
+            {onyxMethod: Onyx.METHOD.CLEAR, key: cat},
+        ]);
+
+        // Then the snapshot stays cleared instead of coming back as data without its search info
+        expect(cache.get(snapshot1)).toBeUndefined();
+        expect(await StorageMock.getItem(snapshot1)).toBeNull();
+        // And the batch's own update still lands after the clear
+        expect(cache.get(cat)).toEqual({name: 'Kitty'});
+    });
+
     describe('update', () => {
         let logInfoFn = jest.fn();
 
