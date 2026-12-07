@@ -34,8 +34,8 @@ function isOnyxInitialised(): boolean {
 }
 
 /**
- * `Onyx.init` hydrates the cache without notifying anyone, so a subscriber that mounted before it finished
- * would never hear about the stored value. Re-render once init lands, even when the key's value is unchanged.
+ * `Onyx.init` fills the cache without notifying subscribers, so hooks that mounted before it finished need
+ * this to re-render. It also covers keys whose value stays the same, so their status can switch to `loaded`.
  */
 function subscribeToInit(onStoreChange: () => void): () => void {
     const cancelHydrationNotification = OnyxUtils.scheduleHydrationNotification(onStoreChange);
