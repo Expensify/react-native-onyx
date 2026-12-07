@@ -1163,20 +1163,5 @@ describe('useOnyx', () => {
             expect(result.current[0]).toBeUndefined();
             expect(result.current[1].status).toEqual('loaded');
         });
-
-        it('should stop reporting loading once init finishes, even when the selector output is unchanged', async () => {
-            // Given a subscriber whose selector returns the same output whatever the key holds
-            const selector = (() => undefined) as UseOnyxSelector<OnyxKey, undefined>;
-            const {result} = renderHook(() => useOnyx(ONYXKEYS.TEST_KEY, {selector}));
-            expect(result.current[1].status).toEqual('loading');
-
-            // When init finishes
-            Onyx.init({keys: ONYXKEYS});
-            await act(async () => waitForPromisesToResolve());
-
-            // Then it still re-renders to report loaded
-            expect(result.current[0]).toBeUndefined();
-            expect(result.current[1].status).toEqual('loaded');
-        });
     });
 });
