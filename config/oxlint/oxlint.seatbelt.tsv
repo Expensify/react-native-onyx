@@ -90,7 +90,7 @@
 "../../tests/unit/OnyxSubscriptionManagerTest.ts"	"typescript/no-unnecessary-type-assertion"	1
 "../../tests/unit/onyxTest.ts"	"hosted/no-extraneous-dependencies"	2
 "../../tests/unit/onyxTest.ts"	"typescript/no-deprecated"	2
-"../../tests/unit/onyxTest.ts"	"typescript/no-unnecessary-type-assertion"	70
+"../../tests/unit/onyxTest.ts"	"typescript/no-unnecessary-type-assertion"	69
 "../../tests/unit/onyxTest.ts"	"typescript/no-unsafe-assignment"	16
 "../../tests/unit/onyxTest.ts"	"typescript/no-unsafe-call"	7
 "../../tests/unit/onyxTest.ts"	"typescript/no-unsafe-member-access"	29
