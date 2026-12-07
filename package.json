@@ -1,6 +1,6 @@
 {
   "name": "react-native-onyx",
-  "version": "3.0.162",
+  "version": "3.0.163",
   "author": "Expensify, Inc.",
   "homepage": "https://expensify.com",
   "description": "State management for React Native",
