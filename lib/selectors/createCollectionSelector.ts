@@ -1,34 +1,15 @@
 import cache from '../OnyxCache';
 import type {OnyxCollection, OnyxEntry} from '../types';
 import createParamsCache from './paramsCache';
-import {registerSelectorCache} from './selectorCacheRegistry';
 
-type CollectionSelectorOptions<TMember, TParams extends readonly unknown[], TMemberResult, TResult> = {
-    /** The part of the result that depends on one member. It runs again only when that member changes. */
-    selectMember: (member: OnyxEntry<TMember>, ...params: TParams) => TMemberResult;
-
-    /** Builds the result from every member's part, keyed by member key in snapshot order. Runs only when a part changed. */
-    combine: (memberResults: ReadonlyMap<string, TMemberResult>) => TResult;
-
-    /** How many params tuples stay cached; the least recently used one is dropped first. Defaults to 1. */
-    maxSize?: number;
-};
+/** Marks a state whose last update threw partway. It never equals a real snapshot, so the next call rebuilds every member. */
+const UNKNOWN_SOURCE = Object.freeze({});
 
 type CollectionSelectorState<TMember, TMemberResult, TResult> = {
     source: OnyxCollection<TMember>;
     memberResults: Map<string, TMemberResult>;
     result: TResult;
 };
-
-/** A `combine` for yes/no questions: whether any member's part is true */
-function hasAnyTrueMemberResult(memberResults: ReadonlyMap<string, boolean>): boolean {
-    for (const memberResult of memberResults.values()) {
-        if (memberResult) {
-            return true;
-        }
-    }
-    return false;
-}
 
 /**
  * A selector over an Onyx collection that every subscriber shares and that recomputes only the members a write
@@ -37,14 +18,26 @@ function hasAnyTrueMemberResult(memberResults: ReadonlyMap<string, boolean>): bo
  *
  * Params are compared with `Object.is`, so pass primitives. `selectMember` and `combine` must be pure: anything they
  * read besides their arguments is not part of the cache key.
+ *
+ * Each params tuple keeps its own state, and only `maxSize` of them are kept. When more subscribers with different
+ * params are mounted than `maxSize`, they evict each other and every call rebuilds all members, which costs more
+ * than a plain selector. Set `maxSize` to the number of params tuples mounted at once.
  */
 function createCollectionSelector<TMember, TParams extends readonly unknown[], TMemberResult, TResult>({
     selectMember,
     combine,
     maxSize = 1,
-}: CollectionSelectorOptions<TMember, TParams, TMemberResult, TResult>): (source: OnyxCollection<TMember>, ...params: TParams) => TResult {
+}: {
+    /** The part of the result that depends on one member. It runs again only when that member changes. */
+    selectMember: (member: OnyxEntry<TMember>, ...params: TParams) => TMemberResult;
+
+    /** Builds the result from every member's part, keyed by member key in snapshot order. Runs only when a part changed. */
+    combine: (memberResults: ReadonlyMap<string, TMemberResult>) => TResult;
+
+    /** How many params tuples stay cached; the least recently used one is dropped first. Defaults to 1. */
+    maxSize?: number;
+}): (source: OnyxCollection<TMember>, ...params: TParams) => TResult {
     const states = createParamsCache<TParams, CollectionSelectorState<TMember, TMemberResult, TResult>>(maxSize);
-    registerSelectorCache(states.clear);
 
     function buildMemberResults(source: OnyxCollection<TMember>, params: TParams): Map<string, TMemberResult> {
         const memberResults = new Map<string, TMemberResult>();
@@ -55,44 +48,13 @@ function createCollectionSelector<TMember, TParams extends readonly unknown[], T
         return memberResults;
     }
 
-    /** Recomputes the parts of `keys` against `source` and returns whether a part changed and whether keys came or went */
-    function updateMemberResults(
-        memberResults: Map<string, TMemberResult>,
-        source: OnyxCollection<TMember>,
-        keys: Iterable<string>,
-        params: TParams,
-    ): {hasChangedResult: boolean; hasChangedKeys: boolean} {
-        const members = source ?? {};
-        let hasChangedResult = false;
-        let hasChangedKeys = false;
-
-        for (const key of keys) {
-            if (!(key in members)) {
-                if (memberResults.delete(key)) {
-                    hasChangedResult = true;
-                    hasChangedKeys = true;
-                }
-                continue;
-            }
-            const memberResult = selectMember(members[key], ...params);
-            if (!memberResults.has(key)) {
-                hasChangedKeys = true;
-            } else if (Object.is(memberResults.get(key), memberResult)) {
-                continue;
-            }
-            memberResults.set(key, memberResult);
-            hasChangedResult = true;
-        }
-        return {hasChangedResult, hasChangedKeys};
-    }
-
-    /** Walks every member when Onyx has no record of what changed since `previousSource`, e.g. after a remount */
     function getChangedKeys(previousSource: OnyxCollection<TMember>, source: OnyxCollection<TMember>, memberResults: Map<string, TMemberResult>): readonly string[] {
         const changes = cache.getCollectionSnapshotChanges(source);
         if (changes && changes.previous === previousSource) {
             return changes.changedKeys;
         }
 
+        // Onyx has no record of what changed since `previousSource`, e.g. after a remount, so walk every member
         const previousMembers = previousSource ?? {};
         const members = source ?? {};
         const changedKeys: string[] = [];
@@ -117,15 +79,6 @@ function createCollectionSelector<TMember, TParams extends readonly unknown[], T
         return changedKeys;
     }
 
-    /** Restores snapshot order after members came or went, so `combine` sees the same order as a fresh build */
-    function orderLikeSource(memberResults: Map<string, TMemberResult>, source: OnyxCollection<TMember>): Map<string, TMemberResult> {
-        const positions = new Map<string, number>();
-        for (const key of Object.keys(source ?? {})) {
-            positions.set(key, positions.size);
-        }
-        return new Map([...memberResults].sort(([firstKey], [secondKey]) => (positions.get(firstKey) ?? 0) - (positions.get(secondKey) ?? 0)));
-    }
-
     return (source, ...params) => {
         // Onyx freezes every collection snapshot it hands out. Any other object can still be changed by its owner
         // after the call while keeping its reference, so it is never cached.
@@ -141,23 +94,47 @@ function createCollectionSelector<TMember, TParams extends readonly unknown[], T
             return result;
         }
 
-        if (state.source === source) {
+        if (Object.is(state.source, source)) {
             return state.result;
         }
 
-        const changedKeys = getChangedKeys(state.source, source, state.memberResults);
-        const {hasChangedResult, hasChangedKeys} = updateMemberResults(state.memberResults, source, changedKeys, params);
-        state.source = source;
-        if (hasChangedKeys) {
-            state.memberResults = orderLikeSource(state.memberResults, source);
+        const previousSource = state.source;
+        let memberResults = state.memberResults;
+        // A throw from `selectMember` or `combine` below then leaves a state that rebuilds instead of a stale result
+        state.source = UNKNOWN_SOURCE;
+        state.memberResults = new Map();
+
+        const members = source ?? {};
+        let hasChangedResult = false;
+        let hasAddedKeys = false;
+        for (const key of getChangedKeys(previousSource, source, memberResults)) {
+            if (!(key in members)) {
+                hasChangedResult = memberResults.delete(key) || hasChangedResult;
+                continue;
+            }
+            const memberResult = selectMember(members[key], ...params);
+            if (!memberResults.has(key)) {
+                hasAddedKeys = true;
+            } else if (Object.is(memberResults.get(key), memberResult)) {
+                continue;
+            }
+            memberResults.set(key, memberResult);
+            hasChangedResult = true;
         }
+
+        // A Map appends new keys, so after an addition it is rebuilt in snapshot order for `combine`
+        if (hasAddedKeys) {
+            const resultsByKey = Object.fromEntries(memberResults);
+            memberResults = new Map(Object.keys(members).map((key) => [key, resultsByKey[key]]));
+        }
+
         if (hasChangedResult) {
-            state.result = combine(state.memberResults);
+            state.result = combine(memberResults);
         }
+        state.source = source;
+        state.memberResults = memberResults;
         return state.result;
     };
 }
 
 export default createCollectionSelector;
-export {hasAnyTrueMemberResult};
-export type {CollectionSelectorOptions};

@@ -20,16 +20,13 @@ import type {
 } from './types';
 import type {FetchStatus, ResultMetadata, UseOnyxResult, UseOnyxOptions} from './useOnyx';
 import useOnyx from './useOnyx';
-import createCollectionSelector, {hasAnyTrueMemberResult} from './selectors/createCollectionSelector';
-import type {CollectionSelectorOptions} from './selectors/createCollectionSelector';
-import createSharedSelector from './selectors/createSharedSelector';
-import type {SharedSelectorOptions} from './selectors/createSharedSelector';
+import createCollectionSelector from './selectors/createCollectionSelector';
 import type {OnyxStateView, UseOnyxStateOptions, UseOnyxStateSelector} from './useOnyxState';
 import useOnyxState from './useOnyxState';
 import type {OnyxSQLiteKeyValuePair} from './storage/providers/SQLiteProvider';
 
 export default Onyx;
-export {useOnyx, useOnyxState, createCollectionSelector, createSharedSelector, hasAnyTrueMemberResult};
+export {useOnyx, useOnyxState, createCollectionSelector};
 export type {
     ConnectOptions,
     CustomTypeOptions,
@@ -58,6 +55,4 @@ export type {
     UseOnyxStateOptions,
     UseOnyxStateSelector,
     OnyxSQLiteKeyValuePair,
-    CollectionSelectorOptions,
-    SharedSelectorOptions,
 };

@@ -610,11 +610,6 @@ class OnyxCache {
     }
 
     /**
-     * Get all data for a collection key.
-     * Returns a frozen snapshot with structural sharing — safe to return by reference.
-     * Lazily rebuilds the snapshot if the collection was modified since the last read.
-     */
-    /**
      * The members a collection snapshot changed against the snapshot it replaced. Only the newest snapshot of each
      * collection has an answer; for any other value it returns undefined.
      */
@@ -625,6 +620,11 @@ class OnyxCache {
         return this.collectionSnapshotChanges.get(snapshot);
     }
 
+    /**
+     * Get all data for a collection key.
+     * Returns a frozen snapshot with structural sharing — safe to return by reference.
+     * Lazily rebuilds the snapshot if the collection was modified since the last read.
+     */
     getCollectionData(collectionKey: OnyxKey): OnyxCollection<KeyValueMapping[OnyxKey]> | undefined {
         if (this.dirtyCollections.has(collectionKey)) {
             this.rebuildCollectionSnapshot(collectionKey);

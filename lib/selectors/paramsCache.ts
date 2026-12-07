@@ -1,28 +1,16 @@
-/**
- * Holds one entry per params tuple and drops the least recently used one past `maxSize`. Params are compared with
- * `Object.is`, so selectors take primitives, not objects or closures.
- */
+/** Holds one entry per params tuple and drops the least recently used one past `maxSize` */
 type ParamsCache<TParams extends readonly unknown[], TEntry> = {
     /** Returns the entry for `params` and marks it as the most recently used one */
     get: (params: TParams) => TEntry | undefined;
     add: (params: TParams, entry: TEntry) => void;
-    clear: () => void;
 };
 
 function areParamsEqual(first: readonly unknown[], second: readonly unknown[]): boolean {
-    if (first.length !== second.length) {
-        return false;
-    }
-    for (let index = 0; index < first.length; index++) {
-        if (!Object.is(first[index], second[index])) {
-            return false;
-        }
-    }
-    return true;
+    return first.length === second.length && first.every((value, index) => Object.is(value, second[index]));
 }
 
 function createParamsCache<TParams extends readonly unknown[], TEntry>(maxSize: number): ParamsCache<TParams, TEntry> {
-    let entries: Array<{params: TParams; entry: TEntry}> = [];
+    const entries: Array<{params: TParams; entry: TEntry}> = [];
 
     return {
         get: (params) => {
@@ -43,11 +31,7 @@ function createParamsCache<TParams extends readonly unknown[], TEntry>(maxSize: 
                 entries.pop();
             }
         },
-        clear: () => {
-            entries = [];
-        },
     };
 }
 
 export default createParamsCache;
-export type {ParamsCache};

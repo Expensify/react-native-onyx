@@ -1,4 +1,4 @@
-import Onyx, {createCollectionSelector, hasAnyTrueMemberResult} from '../../lib';
+import Onyx, {createCollectionSelector} from '../../lib';
 import type {OnyxCollection, OnyxEntry} from '../../lib';
 import cache from '../../lib/OnyxCache';
 import waitForPromisesToResolve from '../utils/waitForPromisesToResolve';
@@ -18,6 +18,10 @@ function createItems(count: number): Readonly<NonNullable<OnyxCollection<Item>>>
     }
     // Onyx hands out frozen snapshots, and only those are cached
     return Object.freeze(items);
+}
+
+function hasAnyTrueMemberResult(memberResults: ReadonlyMap<string, boolean>): boolean {
+    return [...memberResults.values()].some(Boolean);
 }
 
 function createOwnsAnySelector() {
@@ -178,7 +182,6 @@ describe('createCollectionSelector', () => {
     it('should keep a change record only for the newest snapshot of a collection', async () => {
         // Given a collection that went through two writes
         await Onyx.set('item_1', {id: '1', owner: 'someone@example.com'});
-        const first = getItemSnapshot();
         await Onyx.set('item_2', {id: '2', owner: 'someone@example.com'});
         const second = getItemSnapshot();
 
@@ -189,21 +192,38 @@ describe('createCollectionSelector', () => {
         // Then only the newest snapshot links back, so older snapshots are not kept alive by a chain
         expect(cache.getCollectionSnapshotChanges(second)).toBeUndefined();
         expect(cache.getCollectionSnapshotChanges(third)).toEqual({previous: second, changedKeys: ['item_1']});
-        expect(first).not.toBe(second);
     });
 
-    it('should drop cached parts on Onyx.clear', async () => {
-        // Given a selector that has seen a collection
-        const {selectMember, selector} = createOwnsAnySelector();
-        const items = createItems(5);
-        selector(items, 'me@example.com');
-        selectMember.mockClear();
+    it('should recompute after combine threw instead of serving the old result', () => {
+        // Given a selector that has seen a collection, whose combine throws once on the next change
+        const {combine, selector} = createOwnsAnySelector();
+        selector(Object.freeze({itemA: {id: 'a', owner: 'someone@example.com'}}), 'me@example.com');
+        combine.mockImplementationOnce(() => {
+            throw new Error('combine failed');
+        });
+        const changed = Object.freeze({itemA: {id: 'a', owner: 'me@example.com'}});
 
-        // When Onyx is cleared and the same collection is read again
-        await Onyx.clear();
-        selector(items, 'me@example.com');
+        // When the changed collection is read, throws, and is read again
+        expect(() => selector(changed, 'me@example.com')).toThrow('combine failed');
+        const result = selector(changed, 'me@example.com');
 
-        // Then every member is checked again
-        expect(selectMember).toHaveBeenCalledTimes(5);
+        // Then the second read returns the answer for the changed collection
+        expect(result).toBe(true);
+    });
+
+    it('should pass members to combine in snapshot order after a member is removed and added back', () => {
+        // Given a selector that has seen three members
+        const {combine, selector} = createArchivedMapSelector();
+        const itemA = {id: 'a', owner: 'someone@example.com'};
+        const itemB = {id: 'b', owner: 'someone@example.com'};
+        const itemC = {id: 'c', owner: 'someone@example.com', isArchived: true};
+        selector(Object.freeze({itemA, itemB, itemC}));
+
+        // When the middle member is removed and then added back with a change
+        selector(Object.freeze({itemA, itemC}));
+        selector(Object.freeze({itemA, itemB: {...itemB, isArchived: true}, itemC}));
+
+        // Then combine sees the members in the order of the snapshot, as a fresh build would
+        expect([...(combine.mock.lastCall?.[0].keys() ?? [])]).toEqual(['itemA', 'itemB', 'itemC']);
     });
 });
