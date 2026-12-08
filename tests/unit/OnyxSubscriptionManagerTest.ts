@@ -1,4 +1,3 @@
-import type {OnyxKey} from '../../lib';
 import Onyx from '../../lib';
 import onyxSubscriptionManager from '../../lib/OnyxSubscriptionManager';
 import type {Subscription} from '../../lib/OnyxSubscriptionManager';
@@ -95,7 +94,7 @@ describe('OnyxSubscriptionManager', () => {
         });
 
         it('should be a no-op to notify a key with no listeners', () => {
-            expect(() => onyxSubscriptionManager.notifyKey('keyWithNoListeners' as OnyxKey)).not.toThrow();
+            expect(() => onyxSubscriptionManager.notifyKey('keyWithNoListeners')).not.toThrow();
         });
 
         it('should be idempotent when unsubscribing more than once', () => {
