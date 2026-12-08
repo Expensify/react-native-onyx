@@ -1021,7 +1021,7 @@ function updateSnapshots<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>, me
             continue;
         }
 
-        let updatedData: Record<string, unknown> = {};
+        const updatedData: Record<string, unknown> = {};
 
         for (const {key, value, onyxMethod} of flattenedData) {
             if (typeof key !== 'string') {
@@ -1067,10 +1067,13 @@ function updateSnapshots<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>, me
             const keysToCopy = new Set([...snapshotExistingKeys, ...allowedNewKeys]);
             const newValue = typeof value === 'object' && value !== null ? utils.pick(value as Record<string, unknown>, [...keysToCopy]) : {};
 
-            updatedData = {
-                ...updatedData,
-                [key]: Object.assign(oldValue, newValue),
-            };
+            // Define an own property even if the key matches an inherited setter.
+            Object.defineProperty(updatedData, key, {
+                value: Object.assign(oldValue, newValue),
+                configurable: true,
+                enumerable: true,
+                writable: true,
+            });
         }
 
         // Skip the update if there's no data to be merged
