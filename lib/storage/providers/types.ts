@@ -6,6 +6,11 @@ import type {StorageErrorClass} from '../errors';
 type StorageKeyValuePair = [key: OnyxKey, value: OnyxValue<OnyxKey>, replaceNullPatches?: FastMergeReplaceNullPatch[]];
 type StorageKeyList = OnyxKey[];
 
+type StorageWriteOperation =
+    | {type: 'set'; key: OnyxKey; value: OnyxValue<OnyxKey>}
+    | {type: 'merge'; key: OnyxKey; change: OnyxValue<OnyxKey>; replaceNullPatches?: FastMergeReplaceNullPatch[]}
+    | {type: 'remove'; key: OnyxKey};
+
 type DatabaseSize = {
     bytesUsed: number;
     bytesRemaining: number;
@@ -60,6 +65,12 @@ type StorageProvider<TStore> = {
     mergeItem: <TKey extends OnyxKey>(key: TKey, change: OnyxValue<TKey>, replaceNullPatches?: FastMergeReplaceNullPatch[]) => Promise<void>;
 
     /**
+     * Applies writes to many keys in one transaction. Operations on the same key are adjacent and in call order,
+     * and a `set` or `remove` is always the first operation for its key.
+     */
+    batchWrite: (operations: StorageWriteOperation[]) => Promise<void>;
+
+    /**
      * Returns all keys available in storage
      */
     getAllKeys: () => Promise<StorageKeyList>;
@@ -104,4 +115,4 @@ type StorageProvider<TStore> = {
 };
 
 export default StorageProvider;
-export type {StorageKeyList, StorageKeyValuePair, OnStorageKeysChanged};
+export type {StorageKeyList, StorageKeyValuePair, StorageWriteOperation, OnStorageKeysChanged};

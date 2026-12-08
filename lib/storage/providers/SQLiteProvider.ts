@@ -54,6 +54,30 @@ const COMPILE_OPTIONS = {
     MAX_VARIABLE_NUMBER: 'MAX_VARIABLE_NUMBER',
 } as const;
 
+const SET_QUERY = 'REPLACE INTO keyvaluepairs (record_key, valueJSON) VALUES (?, ?);';
+
+// Query to merge the change into the DB value.
+const PATCH_QUERY = `INSERT INTO keyvaluepairs (record_key, valueJSON)
+    VALUES (:key, :value)
+    ON CONFLICT DO UPDATE
+    SET valueJSON = JSON_PATCH(valueJSON, :value);
+`;
+
+// Query to fully replace the nested objects of the DB value.
+// NOTE: The JSON() wrapper around the replacement value is required here. Unlike JSON_PATCH (which
+// parses both arguments as JSON internally), JSON_REPLACE treats a plain TEXT binding as a quoted
+// JSON string. Without JSON(), objects would be stored as string values (e.g. "{...}") instead of
+// actual JSON objects, corrupting the stored data.
+const REPLACE_QUERY = `UPDATE keyvaluepairs
+    SET valueJSON = JSON_REPLACE(valueJSON, ?, JSON(?))
+    WHERE record_key = ?;
+`;
+
+function buildDeleteQuery(keyChunk: readonly string[]) {
+    const placeholders = keyChunk.map(() => '?').join(',');
+    return `DELETE FROM keyvaluepairs WHERE record_key IN (${placeholders});`;
+}
+
 /** SQLite's maximum number of bound parameters per statement, read once from PRAGMA compile_options in init(). */
 let sqliteMaxVariableNumber = SQLITE_MAX_VARIABLE_NUMBER;
 let readStore: NitroSQLiteConnection | undefined;
@@ -268,7 +292,7 @@ const provider: StorageProvider<NitroSQLiteConnection | undefined> = {
             throw new Error('Store is not initialized!');
         }
 
-        const query = 'REPLACE INTO keyvaluepairs (record_key, valueJSON) VALUES (?, ?);';
+        const query = SET_QUERY;
         const params = pairs.map(([key, value]) => [key, JSON.stringify(value === undefined ? null : value)]);
         if (utils.isEmptyObject(params)) {
             return Promise.resolve();
@@ -282,23 +306,7 @@ const provider: StorageProvider<NitroSQLiteConnection | undefined> = {
 
         const commands: BatchQueryCommand[] = [];
 
-        // Query to merge the change into the DB value.
-        const patchQuery = `INSERT INTO keyvaluepairs (record_key, valueJSON)
-            VALUES (:key, :value)
-            ON CONFLICT DO UPDATE
-            SET valueJSON = JSON_PATCH(valueJSON, :value);
-        `;
         const patchQueryArguments: string[][] = [];
-
-        // Query to fully replace the nested objects of the DB value.
-        // NOTE: The JSON() wrapper around the replacement value is required here. Unlike JSON_PATCH (which
-        // parses both arguments as JSON internally), JSON_REPLACE treats a plain TEXT binding as a quoted
-        // JSON string. Without JSON(), objects would be stored as string values (e.g. "{...}") instead of
-        // actual JSON objects, corrupting the stored data.
-        const replaceQuery = `UPDATE keyvaluepairs
-            SET valueJSON = JSON_REPLACE(valueJSON, ?, JSON(?))
-            WHERE record_key = ?;
-        `;
         const replaceQueryArguments: string[][] = [];
 
         const nonNullishPairs = pairs.filter((pair) => pair[1] !== undefined);
@@ -317,9 +325,9 @@ const provider: StorageProvider<NitroSQLiteConnection | undefined> = {
             }
         }
 
-        commands.push({query: patchQuery, params: patchQueryArguments});
+        commands.push({query: PATCH_QUERY, params: patchQueryArguments});
         if (replaceQueryArguments.length > 0) {
-            commands.push({query: replaceQuery, params: replaceQueryArguments});
+            commands.push({query: REPLACE_QUERY, params: replaceQueryArguments});
         }
 
         return trackWrite(provider.store.executeBatchAsync(commands).then(() => undefined));
@@ -327,6 +335,50 @@ const provider: StorageProvider<NitroSQLiteConnection | undefined> = {
     mergeItem(key, change, replaceNullPatches) {
         // Since Onyx already merged the existing value with the changes, we can just set the value directly.
         return provider.multiMerge([[key, change, replaceNullPatches]]);
+    },
+    batchWrite(operations) {
+        if (!provider.store) {
+            throw new Error('Store is not initialized!');
+        }
+
+        const setArguments: string[][] = [];
+        const keysToRemove: string[] = [];
+        const mergeRounds: Array<{patchArguments: string[][]; replaceArguments: string[][]}> = [];
+        const mergeCountByKey = new Map<string, number>();
+
+        for (const operation of operations) {
+            if (operation.type === 'set') {
+                setArguments.push([operation.key, JSON.stringify(operation.value === undefined ? null : operation.value)]);
+            } else if (operation.type === 'remove') {
+                keysToRemove.push(operation.key);
+            } else if (operation.change !== undefined) {
+                const round = mergeCountByKey.get(operation.key) ?? 0;
+                mergeCountByKey.set(operation.key, round + 1);
+                mergeRounds[round] ??= {patchArguments: [], replaceArguments: []};
+                mergeRounds[round].patchArguments.push([operation.key, JSON.stringify(operation.change, objectMarkRemover)]);
+                mergeRounds[round].replaceArguments.push(...generateJSONReplaceSQLQueries(operation.key, operation.replaceNullPatches ?? []));
+            }
+        }
+
+        const commands: BatchQueryCommand[] = [];
+        if (setArguments.length > 0) {
+            commands.push({query: SET_QUERY, params: setArguments});
+        }
+        for (const keyChunk of utils.chunkArray(keysToRemove, sqliteMaxVariableNumber)) {
+            commands.push({query: buildDeleteQuery(keyChunk), params: keyChunk});
+        }
+        for (const {patchArguments, replaceArguments} of mergeRounds) {
+            commands.push({query: PATCH_QUERY, params: patchArguments});
+            if (replaceArguments.length > 0) {
+                commands.push({query: REPLACE_QUERY, params: replaceArguments});
+            }
+        }
+
+        if (commands.length === 0) {
+            return Promise.resolve();
+        }
+
+        return trackWrite(provider.store.executeBatchAsync(commands).then(() => undefined));
     },
     getAllKeys() {
         if (!readStore) {
@@ -375,11 +427,6 @@ const provider: StorageProvider<NitroSQLiteConnection | undefined> = {
         }
 
         const keyChunks = utils.chunkArray(keys, sqliteMaxVariableNumber);
-
-        const buildDeleteQuery = (keyChunk: readonly string[]) => {
-            const placeholders = keyChunk.map(() => '?').join(',');
-            return `DELETE FROM keyvaluepairs WHERE record_key IN (${placeholders});`;
-        };
 
         if (keyChunks.length === 1) {
             const keyChunk = keyChunks[0];

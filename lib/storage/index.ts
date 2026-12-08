@@ -5,7 +5,9 @@ import InstanceSync from './InstanceSync';
 import MemoryOnlyProvider from './providers/MemoryOnlyProvider';
 import {StorageErrorClass} from './errors';
 import type StorageProvider from './providers/types';
-import type {StorageKeyValuePair} from './providers/types';
+import type {StorageKeyValuePair, StorageWriteOperation} from './providers/types';
+import scheduleWriteFlush from './scheduleWriteFlush';
+import type {OnyxKey} from '../types';
 
 let provider = PlatformStorage as StorageProvider<unknown>;
 
@@ -24,7 +26,18 @@ const initPromise = new Promise((resolve) => {
 type Storage = {
     getStorageProvider: () => StorageProvider<unknown>;
     degradeToMemoryOnly: (error: unknown) => void;
-} & Omit<StorageProvider<unknown>, 'name' | 'store'>;
+} & Omit<StorageProvider<unknown>, 'name' | 'store' | 'batchWrite'>;
+
+type QueuedWrite = {
+    operations: StorageWriteOperation[];
+    write: () => Promise<void>;
+    resolve: () => void;
+    reject: (error: unknown) => void;
+};
+
+let queuedWrites: QueuedWrite[] = [];
+const queuedKeys = new Set<OnyxKey>();
+let isFlushScheduled = false;
 
 /**
  * Degrade performance by removing the storage provider and only using cache
@@ -68,6 +81,108 @@ function tryOrDegradePerformance<T>(fn: () => Promise<T> | T, waitForInitializat
         });
 }
 
+/**
+ * Folds the queued writes into one ordered list where a `set` or `remove` drops the earlier operations of its key.
+ */
+function collapseOperations(writes: QueuedWrite[]): StorageWriteOperation[] {
+    const operationsByKey = new Map<OnyxKey, StorageWriteOperation[]>();
+    for (const write of writes) {
+        for (const operation of write.operations) {
+            const keyOperations = operationsByKey.get(operation.key);
+            if (keyOperations && operation.type === 'merge') {
+                keyOperations.push(operation);
+            } else {
+                operationsByKey.set(operation.key, [operation]);
+            }
+        }
+    }
+    return Array.from(operationsByKey.values()).flat();
+}
+
+/**
+ * Sends every queued write to the provider: a single write goes through its own provider method,
+ * several go as one `batchWrite`. A failed batch is replayed write by write so each caller gets its own result.
+ */
+function flushQueuedWrites() {
+    if (queuedWrites.length === 0) {
+        return;
+    }
+
+    const writes = queuedWrites;
+    queuedWrites = [];
+    queuedKeys.clear();
+
+    const writeOneByOne = () => {
+        for (const queuedWrite of writes) {
+            tryOrDegradePerformance(queuedWrite.write).then(queuedWrite.resolve, queuedWrite.reject);
+        }
+    };
+
+    if (writes.length === 1) {
+        writeOneByOne();
+        return;
+    }
+
+    const operations = collapseOperations(writes);
+    tryOrDegradePerformance(() => {
+        const promise = provider.batchWrite(operations);
+
+        if (!shouldKeepInstancesSync) {
+            return promise;
+        }
+
+        return promise.then(() => {
+            const keys = Array.from(new Set(operations.map((operation) => operation.key)));
+            if (keys.length === 1) {
+                InstanceSync.setItem(keys[0]);
+                return;
+            }
+            InstanceSync.multiSet(keys);
+        });
+    }).then(
+        () => {
+            for (const queuedWrite of writes) {
+                queuedWrite.resolve();
+            }
+        },
+        (error: unknown) => {
+            Logger.logInfo(`Batched storage write failed, replaying ${writes.length} writes one by one. Error: ${error instanceof Error ? error.message : String(error)}`);
+            writeOneByOne();
+        },
+    );
+}
+
+/**
+ * Queues a write and flushes the queue once per task, so the writes of one `Onyx.update` reach the provider together.
+ */
+function enqueueWrite(operations: StorageWriteOperation[], write: () => Promise<void>): Promise<void> {
+    return new Promise((resolve, reject) => {
+        queuedWrites.push({operations, write, resolve, reject});
+        for (const operation of operations) {
+            queuedKeys.add(operation.key);
+        }
+
+        if (isFlushScheduled) {
+            return;
+        }
+        isFlushScheduled = true;
+        scheduleWriteFlush(() => {
+            isFlushScheduled = false;
+            flushQueuedWrites();
+        });
+    });
+}
+
+/**
+ * Reads must see the writes issued before them, so a read of a queued key sends the queue to the provider first.
+ */
+function flushBeforeRead(keys?: OnyxKey[]) {
+    if (queuedKeys.size === 0 || (keys && !keys.some((key) => queuedKeys.has(key)))) {
+        return;
+    }
+    flushQueuedWrites();
+}
+
 const storage: Storage = {
     /**
      * Returns the storage provider currently in use
@@ -102,18 +217,24 @@ const storage: Storage = {
     /**
      * Get the value of a given key or return `null` if it's not available
      */
-    getItem: (key) => tryOrDegradePerformance(() => provider.getItem(key)),
+    getItem: (key) => {
+        flushBeforeRead([key]);
+        return tryOrDegradePerformance(() => provider.getItem(key));
+    },
 
     /**
      * Get multiple key-value pairs for the give array of keys in a batch
      */
-    multiGet: (keys) => tryOrDegradePerformance(() => provider.multiGet(keys)),
+    multiGet: (keys) => {
+        flushBeforeRead(keys);
+        return tryOrDegradePerformance(() => provider.multiGet(keys));
+    },
 
     /**
      * Sets the value for a given key. The only requirement is that the value should be serializable to JSON string
      */
     setItem: (key, value) =>
-        tryOrDegradePerformance(() => {
+        enqueueWrite([{type: 'set', key, value}], () => {
             const promise = provider.setItem(key, value);
 
             if (shouldKeepInstancesSync) {
@@ -127,21 +248,24 @@ const storage: Storage = {
      * Stores multiple key-value pairs in a batch
      */
     multiSet: (pairs) =>
-        tryOrDegradePerformance(() => {
-            const promise = provider.multiSet(pairs);
+        enqueueWrite(
+            pairs.map(([key, value]) => ({type: 'set', key, value})),
+            () => {
+                const promise = provider.multiSet(pairs);
 
-            if (shouldKeepInstancesSync) {
-                return promise.then(() => InstanceSync.multiSet(pairs.map((pair) => pair[0])));
-            }
+                if (shouldKeepInstancesSync) {
+                    return promise.then(() => InstanceSync.multiSet(pairs.map((pair) => pair[0])));
+                }
 
-            return promise;
-        }),
+                return promise;
+            },
+        ),
 
     /**
      * Merging an existing value with a new one
      */
     mergeItem: (key, change, replaceNullPatches) =>
-        tryOrDegradePerformance(() => {
+        enqueueWrite([{type: 'merge', key, change, replaceNullPatches}], () => {
             const promise = provider.mergeItem(key, change, replaceNullPatches);
 
             if (shouldKeepInstancesSync) {
@@ -156,21 +280,24 @@ const storage: Storage = {
      * This function also removes all nested null values from an object.
      */
     multiMerge: (pairs) =>
-        tryOrDegradePerformance(() => {
-            const promise = provider.multiMerge(pairs);
+        enqueueWrite(
+            pairs.map(([key, change, replaceNullPatches]) => ({type: 'merge', key, change, replaceNullPatches})),
+            () => {
+                const promise = provider.multiMerge(pairs);
 
-            if (shouldKeepInstancesSync) {
-                return promise.then(() => InstanceSync.multiMerge(pairs.map((pair) => pair[0])));
-            }
+                if (shouldKeepInstancesSync) {
+                    return promise.then(() => InstanceSync.multiMerge(pairs.map((pair) => pair[0])));
+                }
 
-            return promise;
-        }),
+                return promise;
+            },
+        ),
 
     /**
      * Removes given key and its value
      */
     removeItem: (key) =>
-        tryOrDegradePerformance(() => {
+        enqueueWrite([{type: 'remove', key}], () => {
             const promise = provider.removeItem(key);
 
             if (shouldKeepInstancesSync) {
@@ -184,37 +311,48 @@ const storage: Storage = {
      * Remove given keys and their values
      */
     removeItems: (keys) =>
-        tryOrDegradePerformance(() => {
-            const promise = provider.removeItems(keys);
+        enqueueWrite(
+            keys.map((key) => ({type: 'remove', key})),
+            () => {
+                const promise = provider.removeItems(keys);
 
-            if (shouldKeepInstancesSync) {
-                return promise.then(() => InstanceSync.removeItems(keys));
-            }
+                if (shouldKeepInstancesSync) {
+                    return promise.then(() => InstanceSync.removeItems(keys));
+                }
 
-            return promise;
-        }),
+                return promise;
+            },
+        ),
 
     /**
      * Clears everything
      */
-    clear: () =>
-        tryOrDegradePerformance(() => {
+    clear: () => {
+        flushQueuedWrites();
+        return tryOrDegradePerformance(() => {
             if (shouldKeepInstancesSync) {
                 return InstanceSync.clear(() => provider.clear());
             }
 
             return provider.clear();
-        }),
+        });
+    },
 
     /**
      * Returns all available keys
      */
-    getAllKeys: () => tryOrDegradePerformance(() => provider.getAllKeys()),
+    getAllKeys: () => {
+        flushBeforeRead();
+        return tryOrDegradePerformance(() => provider.getAllKeys());
+    },
 
     /**
      * Returns all key-value pairs from storage in a single batch operation
      */
-    getAll: () => tryOrDegradePerformance(() => provider.getAll()),
+    getAll: () => {
+        flushBeforeRead();
+        return tryOrDegradePerformance(() => provider.getAll());
+    },
 
     /**
      * Gets the total bytes of the store

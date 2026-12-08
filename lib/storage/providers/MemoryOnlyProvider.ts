@@ -105,6 +105,20 @@ const provider: StorageProvider<Store> = {
         return Promise.resolve();
     },
 
+    batchWrite(operations) {
+        for (const operation of operations) {
+            if (operation.type === 'set') {
+                provider.setItem(operation.key, operation.value);
+            } else if (operation.type === 'merge') {
+                provider.multiMerge([[operation.key, operation.change]]);
+            } else {
+                provider.removeItem(operation.key);
+            }
+        }
+
+        return Promise.resolve();
+    },
+
     /**
      * Remove given key and it's value from memory
      */
