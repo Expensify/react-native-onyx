@@ -3629,7 +3629,7 @@ describe('Onyx', () => {
             expect(removedMemberCallback).toHaveBeenCalledWith(undefined, routeB);
         });
 
-        it('setCollection should only write changed members to storage', async () => {
+        it('setCollection should still write unchanged members to storage', async () => {
             // Given two cached members
             await Onyx.setCollection(ONYX_KEYS.COLLECTION.ROUTES, {
                 [routeA]: {name: 'Route A'},
@@ -3644,11 +3644,11 @@ describe('Onyx', () => {
                 [routeC]: {name: 'Route C'},
             });
 
-            // Then the unchanged member is already in storage, so only the other two are written,
-            // and storage still matches the cache for all three
+            // Then all three are written, because storage may not match the cache for the unchanged member
+            // (e.g. it was changed in place, or an earlier write failed), and storage matches the cache for all three
             expect(StorageMock.multiSet).toHaveBeenCalledTimes(1);
             const writtenKeys = jest.mocked(StorageMock.multiSet).mock.calls[0][0].map(([key]) => key);
-            expect(writtenKeys).toEqual([routeB, routeC]);
+            expect(writtenKeys).toEqual([routeA, routeB, routeC]);
             expect(await StorageMock.getItem(routeA)).toEqual({name: 'Route A'});
             expect(await StorageMock.getItem(routeB)).toEqual({name: 'New Route B'});
             expect(await StorageMock.getItem(routeC)).toEqual({name: 'Route C'});
@@ -3680,8 +3680,8 @@ describe('Onyx', () => {
                 [ONYX_KEYS.OTHER_TEST]: 'changed',
             });
 
-            // Then, as with Onyx.set, the unchanged values keep their old objects, aren't notified and aren't rewritten,
-            // while the changed ones are updated and stored
+            // Then, as with Onyx.set, the unchanged values keep their old objects and aren't notified, while the changed
+            // ones are updated. Unlike Onyx.set, every value is still written to storage.
             expect(cache.get(routeA)).toBe(cachedRouteA);
             expect(cache.get(ONYX_KEYS.TEST_KEY)).toBe(cachedTestKey);
             expect(memberCallback).not.toHaveBeenCalled();
@@ -3689,7 +3689,7 @@ describe('Onyx', () => {
             expect(cache.get(routeB)).toEqual({name: 'New Route B'});
             expect(cache.get(ONYX_KEYS.OTHER_TEST)).toEqual('changed');
             const writtenKeys = jest.mocked(StorageMock.multiSet).mock.calls[0][0].map(([key]) => key);
-            expect(writtenKeys).toEqual([routeB, ONYX_KEYS.OTHER_TEST]);
+            expect(writtenKeys).toEqual([routeA, routeB, ONYX_KEYS.TEST_KEY, ONYX_KEYS.OTHER_TEST]);
             expect(await StorageMock.getItem(routeB)).toEqual({name: 'New Route B'});
             expect(await StorageMock.getItem(ONYX_KEYS.OTHER_TEST)).toEqual('changed');
         });

@@ -4,7 +4,7 @@ import Onyx from '../../lib';
 import OnyxUtils from '../../lib/OnyxUtils';
 import type {GenericDeepRecord} from '../types';
 import utils from '../../lib/utils';
-import type {OnyxCollection} from '../../lib/types';
+import type {OnyxCollection, OnyxInputKeyValueMapping} from '../../lib/types';
 import type GenericCollection from '../utils/GenericCollection';
 import OnyxCache from '../../lib/OnyxCache';
 import * as Logger from '../../lib/Logger';
@@ -197,7 +197,7 @@ describe('OnyxUtils', () => {
             connection.unsubscribe();
         });
 
-        it('should keep the cached object of a deep-equal member and only write changed members to storage', async () => {
+        it('should keep the cached object of a deep-equal member and still write it to storage', async () => {
             const routeA = `${ONYXKEYS.COLLECTION.ROUTES}A`;
             const routeB = `${ONYXKEYS.COLLECTION.ROUTES}B`;
             const routeC = `${ONYXKEYS.COLLECTION.ROUTES}C`;
@@ -225,14 +225,14 @@ describe('OnyxUtils', () => {
                 },
             });
 
-            // Then the unchanged member keeps its old object, isn't notified and isn't rewritten to storage,
+            // Then the unchanged member keeps its old object and isn't notified, but is still written to storage,
             // the changed one is replaced, and the member left out of the partial set stays untouched
             expect(OnyxCache.get(routeA)).toBe(cachedRouteA);
             expect(memberCallback).not.toHaveBeenCalled();
             expect(OnyxCache.get(routeB)).toEqual({name: 'New Route B'});
             expect(OnyxCache.get(routeC)).toBe(cachedRouteC);
             const writtenKeys = jest.mocked(StorageMock.multiSet).mock.calls[0][0].map(([key]) => key);
-            expect(writtenKeys).toEqual([routeB]);
+            expect(writtenKeys).toEqual([routeA, routeB]);
             expect(await StorageMock.getItem(routeA)).toEqual({name: 'Route A', stops: [{id: 1}]});
             expect(await StorageMock.getItem(routeB)).toEqual({name: 'New Route B'});
 
@@ -1051,46 +1051,62 @@ describe('OnyxUtils', () => {
                 StorageMock.multiSet = jest.fn(originalMultiSet).mockRejectedValueOnce(transientError);
                 await write();
 
-                // Then the first attempt only wrote the changed member. By the retry the cache already holds the new
-                // values, so every value looks unchanged there, and the retry must not skip them or the changed
-                // member would never reach storage.
+                // Then both attempts write every value. By the retry the cache already holds the new values, so
+                // every value looks unchanged there, and the retry must not skip them or the changed member would
+                // never reach storage.
                 const multiSetMock = jest.mocked(StorageMock.multiSet);
                 expect(multiSetMock).toHaveBeenCalledTimes(2);
-                expect(multiSetMock.mock.calls[0][0].map(([key]) => key)).toEqual([changedMemberKey]);
+                expect(multiSetMock.mock.calls[0][0].map(([key]) => key)).toEqual([unchangedMemberKey, changedMemberKey]);
                 expect(multiSetMock.mock.calls[1][0].map(([key]) => key)).toEqual([unchangedMemberKey, changedMemberKey]);
                 expect(await StorageMock.getItem(changedMemberKey)).toEqual({value: 'changed'});
                 expect(await StorageMock.getItem(unchangedMemberKey)).toEqual({value: 'same'});
             });
         });
 
-        describe('a bulk set of only unchanged values does not record a storage write', () => {
-            const collectionKey = ONYXKEYS.COLLECTION.TEST_KEY;
-            const createCollection = () => ({
-                [`${collectionKey}1`]: {value: 'first'},
-                [`${collectionKey}2`]: {value: 'second'},
+        describe('a bulk set stores a value that the caller changed in place', () => {
+            it('Onyx.multiSet stores a cached array that was changed in place', async () => {
+                // Given a queue array that Onyx caches as the same object
+                const queue = [{command: 'B'}];
+                await Onyx.multiSet({[ONYXKEYS.TEST_KEY]: queue, [ONYXKEYS.TEST_KEY_2]: {command: 'A'}});
+
+                StorageMock.multiSet = jest.fn(originalMultiSet);
+
+                // When the caller changes it in place and sets it again, like App's rollbackOngoingRequest()
+                queue.unshift({command: 'A'});
+                await Onyx.multiSet({[ONYXKEYS.TEST_KEY]: queue, [ONYXKEYS.TEST_KEY_2]: null});
+
+                // Then storage gets the changed queue, even though the cache can't tell it changed. The written pairs
+                // are checked rather than the stored value, because the mock provider keeps the stored array by
+                // reference, so it would show the change even without a write.
+                const writtenPairs = jest.mocked(StorageMock.multiSet).mock.calls.flatMap(([pairs]) => pairs);
+                expect(writtenPairs).toEqual([[ONYXKEYS.TEST_KEY, [{command: 'A'}, {command: 'B'}], undefined]]);
+                expect(await StorageMock.getItem(ONYXKEYS.TEST_KEY_2)).toBeNull();
             });
 
-            afterEach(() => {
-                jest.restoreAllMocks();
-            });
+            const collectionKey = ONYXKEYS.COLLECTION.TEST_KEY;
+            const changedKey = `${collectionKey}1`;
+            const unchangedKey = `${collectionKey}2`;
 
             it.each([
-                ['Onyx.multiSet', () => Onyx.multiSet(createCollection())],
-                ['Onyx.setCollection', () => Onyx.setCollection(collectionKey, createCollection())],
-                ['OnyxUtils.partialSetCollection', () => OnyxUtils.partialSetCollection({collectionKey, collection: createCollection()})],
-            ])('%s', async (_name, write) => {
+                ['Onyx.multiSet', (collection: OnyxInputKeyValueMapping) => Onyx.multiSet(collection)],
+                ['Onyx.setCollection', (collection: OnyxInputKeyValueMapping) => Onyx.setCollection(collectionKey, collection)],
+                ['OnyxUtils.partialSetCollection', (collection: OnyxInputKeyValueMapping) => OnyxUtils.partialSetCollection({collectionKey, collection})],
+            ])('%s stores a cached member that was changed in place', async (_name, write) => {
                 // Given cached members
-                await Onyx.multiSet(createCollection());
+                const member = {value: 'first'};
+                await Onyx.multiSet({[changedKey]: member, [unchangedKey]: {value: 'second'}});
                 StorageMock.multiSet = jest.fn(originalMultiSet);
-                const recordWriteSuccessSpy = jest.spyOn(StorageCircuitBreaker, 'recordWriteSuccess');
 
-                // When a bulk set writes deep-equal copies of every member
-                await write();
+                // When one member is changed in place and set again, either itself or as a copy
+                member.value = 'changed';
+                await write({[changedKey]: member, [unchangedKey]: {value: 'second'}});
+                await write({[changedKey]: {...member}, [unchangedKey]: {value: 'second'}});
 
-                // Then there is nothing to store, so storage isn't called. No write success is recorded either:
-                // after an eviction, the circuit breaker would take it as proof that storage has room again.
-                expect(StorageMock.multiSet).not.toHaveBeenCalled();
-                expect(recordWriteSuccessSpy).not.toHaveBeenCalled();
+                // Then each write stores the changed member, even though the cache can't tell it changed. The written
+                // pairs are checked rather than the stored value, because the mock provider keeps the stored object by
+                // reference, so it would show the change even without a write.
+                const writtenChangedValues = jest.mocked(StorageMock.multiSet).mock.calls.flatMap(([pairs]) => pairs.filter(([key]) => key === changedKey).map(([, value]) => value));
+                expect(writtenChangedValues).toEqual([{value: 'changed'}, {value: 'changed'}]);
             });
         });
     });

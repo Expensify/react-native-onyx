@@ -125,6 +125,8 @@ deep-equal to it, using the same <code>cache.hasValueChanged()</code> check as <
 <p>Bulk set paths keep the cached object for the unchanged keys instead of replacing it with an equal copy, so
 reference-based consumers (subscribers, derived values, React) see no change for them. Pass the pairs returned by
 <code>prepareKeyValuePairsForStorage()</code>, so the comparison uses the value the cache would actually hold (without nested nulls).</p>
+<p>Unlike <code>setWithRetry</code>, bulk set paths still write the unchanged pairs to storage. Storage may not match the cache:
+the caller may have changed the cached object in place, or an earlier write may have failed and been dropped.</p>
 </dd>
 <dt><a href="#mergeChanges">mergeChanges(changes, existingValue)</a></dt>
 <dd><p>Merges an array of changes with an existing value or creates a single change.</p>
@@ -384,6 +386,9 @@ deep-equal to it, using the same `cache.hasValueChanged()` check as `setWithRetr
 Bulk set paths keep the cached object for the unchanged keys instead of replacing it with an equal copy, so
 reference-based consumers (subscribers, derived values, React) see no change for them. Pass the pairs returned by
 `prepareKeyValuePairsForStorage()`, so the comparison uses the value the cache would actually hold (without nested nulls).
+
+Unlike `setWithRetry`, bulk set paths still write the unchanged pairs to storage. Storage may not match the cache:
+the caller may have changed the cached object in place, or an earlier write may have failed and been dropped.
 
 **Kind**: global function  
 <a name="mergeChanges"></a>

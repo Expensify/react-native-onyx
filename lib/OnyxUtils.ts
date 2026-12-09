@@ -827,6 +827,9 @@ function prepareKeyValuePairsForStorage(
  * Bulk set paths keep the cached object for the unchanged keys instead of replacing it with an equal copy, so
  * reference-based consumers (subscribers, derived values, React) see no change for them. Pass the pairs returned by
  * `prepareKeyValuePairsForStorage()`, so the comparison uses the value the cache would actually hold (without nested nulls).
+ *
+ * Unlike `setWithRetry`, bulk set paths still write the unchanged pairs to storage. Storage may not match the cache:
+ * the caller may have changed the cached object in place, or an earlier write may have failed and been dropped.
  */
 function partitionPairsByCacheChange(pairs: StorageKeyValuePair[]): {changedPairs: StorageKeyValuePair[]; unchangedKeys: Set<OnyxKey>} {
     const changedPairs: StorageKeyValuePair[] = [];
@@ -1249,8 +1252,6 @@ function multiSetWithRetry(data: OnyxMultiSetInput, retryAttempt?: number): Prom
         }
     >();
 
-    const unchangedKeys = new Set<OnyxKey>();
-
     for (const [key, value] of keyValuePairsToSet) {
         // When we use multiSet to set a key we want to clear the current delta changes from Onyx.merge that were queued
         // before the value was set. If Onyx.merge is currently reading the old value from storage, it will then not apply the changes.
@@ -1259,9 +1260,9 @@ function multiSetWithRetry(data: OnyxMultiSetInput, retryAttempt?: number): Prom
         }
 
         // Like setWithRetry, a value deep-equal to the cached one keeps the cached object and is neither
-        // re-cached nor notified, so reference-based consumers see no change for it.
+        // re-cached nor notified, so reference-based consumers see no change for it. Unlike setWithRetry, it is
+        // still written to storage below (see partitionPairsByCacheChange()).
         if (!cache.hasValueChanged(key, value)) {
-            unchangedKeys.add(key);
             continue;
         }
 
@@ -1324,29 +1325,20 @@ function multiSetWithRetry(data: OnyxMultiSetInput, retryAttempt?: number): Prom
     const keyValuePairsToStore = keyValuePairsToSet.filter((keyValuePair) => {
         const [key] = keyValuePair;
         // Filter out the RAM-only key value pairs, as they should not be saved to storage
-        if (OnyxKeys.isRamOnlyKey(key)) {
-            return false;
-        }
-        // Unchanged values are already in storage, so writing them again is redundant. On a retry the cache
-        // already holds the new values (every key looks unchanged), so storage must still get the full write.
-        return !!retryAttempt || !unchangedKeys.has(key);
+        return !OnyxKeys.isRamOnlyKey(key);
     });
     const keysToRemoveFromStorage = keysToRemove.filter((key) => !OnyxKeys.isRamOnlyKey(key));
 
     const inFlightKeys = new Set<OnyxKey>(keyValuePairsToSet.map(([key]) => key));
 
-    // When every value is unchanged there is nothing to store, so the provider isn't called. Only a write that
-    // stored something is recorded as a success, because that success tells the circuit breaker storage has room.
-    const storagePromises: Array<Promise<void>> = [];
-    if (keyValuePairsToStore.length > 0) {
-        storagePromises.push(Storage.multiSet(keyValuePairsToStore).then(() => StorageCircuitBreaker.recordWriteSuccess()));
-    }
     // A failed removal is logged, not retried — keysToRemove cannot be re-derived after the cache update.
+    const storagePromises = [Storage.multiSet(keyValuePairsToStore)];
     if (keysToRemoveFromStorage.length > 0) {
         storagePromises.push(Storage.removeItems(keysToRemoveFromStorage).catch((error) => Logger.logAlert(`multiSet failed to remove keys from storage. Error: ${error}`)));
     }
 
     return Promise.all(storagePromises)
+        .then(() => StorageCircuitBreaker.recordWriteSuccess())
         .catch((error) => OnyxUtils.retryOperation(error, multiSetWithRetry, newData, retryAttempt, inFlightKeys))
         .then(() => {
             OnyxUtils.sendActionToDevTools(OnyxUtils.METHOD.MULTI_SET, undefined, newData);
@@ -1443,23 +1435,15 @@ function setCollectionWithRetry<TKey extends CollectionKeyBase>({collectionKey, 
 
         const inFlightKeys = new Set<OnyxKey>(keyValuePairs.map(([key]) => key));
 
-        // Unchanged members are already in storage, so they are skipped. On a retry the cache already holds
-        // the new values (every member looks unchanged), so storage must still get the full write.
-        const keyValuePairsToStore = retryAttempt ? keyValuePairs : changedPairs;
-
-        // When every member is unchanged there is nothing to store, so the provider isn't called. Only a write that
-        // stored something is recorded as a success, because that success tells the circuit breaker storage has room.
-        const storagePromises: Array<Promise<void>> = [];
-        if (keyValuePairsToStore.length > 0) {
-            storagePromises.push(Storage.multiSet(keyValuePairsToStore).then(() => StorageCircuitBreaker.recordWriteSuccess()));
-        }
         // One batched removal = one cross-tab sync event instead of one per key. A failed removal is
         // logged, not retried — keysToRemove cannot be re-derived after the cache update.
+        const storagePromises = [Storage.multiSet(keyValuePairs)];
         if (keysToRemove.length > 0) {
             storagePromises.push(Storage.removeItems(keysToRemove).catch((error) => Logger.logAlert(`setCollection failed to remove keys from storage. Error: ${error}`)));
         }
 
         return Promise.all(storagePromises)
+            .then(() => StorageCircuitBreaker.recordWriteSuccess())
             .catch((error) => OnyxUtils.retryOperation(error, setCollectionWithRetry, {collectionKey, collection}, retryAttempt, inFlightKeys))
             .then(() => {
                 OnyxUtils.sendActionToDevTools(OnyxUtils.METHOD.SET_COLLECTION, undefined, mutableCollection);
@@ -1747,23 +1731,15 @@ function partialSetCollection<TKey extends CollectionKeyBase>({collectionKey, co
 
         const inFlightKeys = new Set<OnyxKey>(keyValuePairs.map(([key]) => key));
 
-        // Unchanged members are already in storage, so they are skipped. On a retry the cache already holds
-        // the new values (every member looks unchanged), so storage must still get the full write.
-        const keyValuePairsToStore = retryAttempt ? keyValuePairs : changedPairs;
-
-        // When every member is unchanged there is nothing to store, so the provider isn't called. Only a write that
-        // stored something is recorded as a success, because that success tells the circuit breaker storage has room.
-        const storagePromises: Array<Promise<void>> = [];
-        if (keyValuePairsToStore.length > 0) {
-            storagePromises.push(Storage.multiSet(keyValuePairsToStore).then(() => StorageCircuitBreaker.recordWriteSuccess()));
-        }
         // One batched removal = one cross-tab sync event instead of one per key. A failed removal is
         // logged, not retried — keysToRemove cannot be re-derived after the cache update.
+        const storagePromises = [Storage.multiSet(keyValuePairs)];
         if (keysToRemove.length > 0) {
             storagePromises.push(Storage.removeItems(keysToRemove).catch((error) => Logger.logAlert(`setCollection failed to remove keys from storage. Error: ${error}`)));
         }
 
         return Promise.all(storagePromises)
+            .then(() => StorageCircuitBreaker.recordWriteSuccess())
             .catch((error) => retryOperation(error, partialSetCollection, {collectionKey, collection}, retryAttempt, inFlightKeys))
             .then(() => {
                 sendActionToDevTools(METHOD.SET_COLLECTION, undefined, mutableCollection);
