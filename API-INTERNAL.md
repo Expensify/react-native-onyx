@@ -119,6 +119,15 @@ This method transforms an object like {&#39;@MyApp_user&#39;: myUserValue, &#39;
 to an array of key-value pairs in the above format, and collects the keys of null values into
 <code>keysToRemove</code> for the caller to delete as one batch (cache drop + notification + batched storage removal).</p>
 </dd>
+<dt><a href="#partitionPairsByCacheChange">partitionPairsByCacheChange()</a></dt>
+<dd><p>Splits prepared key-value pairs into the ones whose value differs from the cached value and the keys whose value is
+deep-equal to it, using the same <code>cache.hasValueChanged()</code> check as <code>setWithRetry</code>.</p>
+<p>Bulk set paths keep the cached object for the unchanged keys instead of replacing it with an equal copy, so
+reference-based consumers (subscribers, derived values, React) see no change for them. Pass the pairs returned by
+<code>prepareKeyValuePairsForStorage()</code>, so the comparison uses the value the cache would actually hold (without nested nulls).</p>
+<p>Unlike <code>setWithRetry</code>, bulk set paths still write the unchanged pairs to storage. Storage may not match the cache:
+the caller may have changed the cached object in place, or an earlier write may have failed and been dropped.</p>
+</dd>
 <dt><a href="#mergeChanges">mergeChanges(changes, existingValue)</a></dt>
 <dd><p>Merges an array of changes with an existing value or creates a single change.</p>
 </dd>
@@ -366,6 +375,20 @@ Storage expects array like: [["@MyApp_user", value_1], ["@MyApp_key", value_2]]
 This method transforms an object like {'@MyApp_user': myUserValue, '@MyApp_key': myKeyValue}
 to an array of key-value pairs in the above format, and collects the keys of null values into
 `keysToRemove` for the caller to delete as one batch (cache drop + notification + batched storage removal).
+
+**Kind**: global function  
+<a name="partitionPairsByCacheChange"></a>
+
+## partitionPairsByCacheChange()
+Splits prepared key-value pairs into the ones whose value differs from the cached value and the keys whose value is
+deep-equal to it, using the same `cache.hasValueChanged()` check as `setWithRetry`.
+
+Bulk set paths keep the cached object for the unchanged keys instead of replacing it with an equal copy, so
+reference-based consumers (subscribers, derived values, React) see no change for them. Pass the pairs returned by
+`prepareKeyValuePairsForStorage()`, so the comparison uses the value the cache would actually hold (without nested nulls).
+
+Unlike `setWithRetry`, bulk set paths still write the unchanged pairs to storage. Storage may not match the cache:
+the caller may have changed the cached object in place, or an earlier write may have failed and been dropped.
 
 **Kind**: global function  
 <a name="mergeChanges"></a>

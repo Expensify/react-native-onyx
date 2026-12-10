@@ -1005,6 +1005,49 @@ describe('useOnyx', () => {
         });
     });
 
+    describe('bulk set of deep-equal values', () => {
+        it('should not re-render collection and member subscribers when setCollection writes deep-equal members', async () => {
+            const memberKey1 = `${ONYXKEYS.COLLECTION.TEST_KEY}1`;
+            const memberKey2 = `${ONYXKEYS.COLLECTION.TEST_KEY}2`;
+
+            // Given a cached collection and components subscribed to the collection and to one member
+            await Onyx.setCollection(ONYXKEYS.COLLECTION.TEST_KEY, {
+                [memberKey1]: {id: 1, items: [{name: 'a'}]},
+                [memberKey2]: {id: 2},
+            });
+
+            let collectionRenderCount = 0;
+            const {result: collectionResult} = renderHook(() => {
+                collectionRenderCount++;
+                return useOnyx(ONYXKEYS.COLLECTION.TEST_KEY);
+            });
+            let memberRenderCount = 0;
+            const {result: memberResult} = renderHook(() => {
+                memberRenderCount++;
+                return useOnyx(memberKey1);
+            });
+            await act(async () => waitForPromisesToResolve());
+            const initialCollection = collectionResult.current[0];
+            const initialMember = memberResult.current[0];
+            const collectionRendersBefore = collectionRenderCount;
+            const memberRendersBefore = memberRenderCount;
+
+            // When the same collection is set again with new but deep-equal objects, like a full reconnect response
+            await act(async () =>
+                Onyx.setCollection(ONYXKEYS.COLLECTION.TEST_KEY, {
+                    [memberKey1]: {id: 1, items: [{name: 'a'}]},
+                    [memberKey2]: {id: 2},
+                }),
+            );
+
+            // Then both components keep the same objects and don't re-render, since nothing changed
+            expect(collectionResult.current[0]).toBe(initialCollection);
+            expect(memberResult.current[0]).toBe(initialMember);
+            expect(collectionRenderCount).toBe(collectionRendersBefore);
+            expect(memberRenderCount).toBe(memberRendersBefore);
+        });
+    });
+
     describe('loading status', () => {
         it('should report loaded immediately for a cached value', async () => {
             Onyx.set(ONYXKEYS.TEST_KEY, 'cached');
