@@ -34,7 +34,7 @@ function isOnyxInitialised(): boolean {
 }
 
 /**
- * `Onyx.init` fills the cache without notifying subscribers, so hooks that mounted before it finished need
+ * `Onyx.init` hydrates the cache without notifying subscribers, so hooks that mounted before it finished need
  * this to re-render. It also covers keys whose value stays the same, so their status can switch to `loaded`.
  */
 function subscribeToInit(onStoreChange: () => void): () => void {

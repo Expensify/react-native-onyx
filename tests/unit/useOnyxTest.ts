@@ -985,8 +985,7 @@ describe('useOnyx', () => {
         });
     });
 
-    // Regression coverage for Expensify/App#87850 ("[Onyx] Fix extra mount render introduced in useOnyx v3.0.59"):
-    // subscribing on mount must not make `useOnyx` render a second time.
+    // Subscribing on mount must not make `useOnyx` render a second time.
     describe('initial mount render count', () => {
         it('should render only once when the key has a value already in Onyx cache', async () => {
             await Onyx.set(ONYXKEYS.TEST_KEY, 'cached_value');
