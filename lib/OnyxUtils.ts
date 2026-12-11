@@ -2,7 +2,6 @@ import type {ValueOf} from 'type-fest';
 import _ from 'underscore';
 import DevTools from './DevTools';
 import * as Logger from './Logger';
-import type Onyx from './Onyx';
 import cache, {TASK} from './OnyxCache';
 import OnyxKeys from './OnyxKeys';
 import PendingWrites from './PendingWrites';
@@ -199,6 +198,23 @@ function setSkippableCollectionMemberIDs(ids: Set<string>): void {
  */
 function setSnapshotMergeKeys(keys: Set<string>): void {
     snapshotMergeKeys = keys;
+}
+
+/**
+ * Whether `key` is a member of a collection whose member ID is configured as skippable, so writes to it are ignored.
+ */
+function isSkippableCollectionMember(key: OnyxKey): boolean {
+    if (!skippableCollectionMemberIDs.size) {
+        return false;
+    }
+
+    try {
+        const [, collectionMemberID] = OnyxKeys.splitCollectionMemberKey(key);
+        return skippableCollectionMemberIDs.has(collectionMemberID);
+    } catch (e) {
+        // The key is not a collection one or something went wrong during split, so it is not skippable.
+        return false;
+    }
 }
 
 /**
@@ -735,7 +751,29 @@ function hasPendingMergeForKey(key: OnyxKey): boolean {
     return !!mergeQueue[key];
 }
 
+/** Depth of `preservePendingMerges` calls currently running. */
+let preservePendingMergesDepth = 0;
+
+/**
+ * Runs `applyWrites` so the writes it makes keep the merges queued for their keys instead of cancelling them.
+ * `Onyx.update` uses it: a merge still queued when the update applies was called after it, so it must apply on top.
+ * The queued merge then reads the value the update left, not the one it read before.
+ */
+function preservePendingMerges<T>(applyWrites: () => T): T {
+    preservePendingMergesDepth++;
+    try {
+        return applyWrites();
+    } finally {
+        preservePendingMergesDepth--;
+    }
+}
+
 function cancelPendingMergesForKey(key: OnyxKey): void {
+    const queuedChanges = mergeQueue[key];
+    if (queuedChanges && preservePendingMergesDepth > 0) {
+        mergeQueuesWithStaleRead.add(queuedChanges);
+        return;
+    }
     delete mergeQueue[key];
     delete mergeQueuePromise[key];
 }
@@ -998,7 +1036,7 @@ function doAllCollectionItemsBelongToSameParent<TKey extends CollectionKeyBase>(
     return !hasCollectionKeyCheckFailed;
 }
 
-function updateSnapshots<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>, mergeFn: typeof Onyx.merge): Array<() => Promise<void>> {
+function updateSnapshots<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>, mergeFn: (key: OnyxKey, changes: OnyxValue<OnyxKey>) => Promise<void>): Array<() => Promise<void>> {
     const snapshotCollectionKey = getSnapshotKey();
     if (!snapshotCollectionKey) return [];
 
@@ -1102,7 +1140,11 @@ function setWithRetry<TKey extends OnyxKey>({key, value, options}: SetParams<TKe
     // When we use Onyx.set to set a key we want to clear the current delta changes from Onyx.merge that were queued
     // before the value was set. If Onyx.merge is currently reading the old value from storage, it will then not apply the changes.
     if (OnyxUtils.hasPendingMergeForKey(key)) {
-        delete OnyxUtils.getMergeQueue()[key];
+        if (preservePendingMergesDepth > 0) {
+            mergeQueuesWithStaleRead.add(mergeQueue[key]);
+        } else {
+            delete OnyxUtils.getMergeQueue()[key];
+        }
     }
 
     if (skippableCollectionMemberIDs.size) {
@@ -1178,6 +1220,45 @@ function setWithRetry<TKey extends OnyxKey>({key, value, options}: SetParams<TKe
         });
 }
 
+/** The latest `Onyx.update` still waiting to apply because it, or an update before it, had to load from storage first. */
+let lastDelayedUpdate: Promise<void> | undefined;
+
+/** Resolves once the latest delayed `Onyx.update` has applied, or `undefined` when none is waiting. */
+function getLastDelayedUpdate(): Promise<void> | undefined {
+    return lastDelayedUpdate;
+}
+
+/**
+ * Schedules an `Onyx.update` to apply its writes once `preparation` settles, or a microtask after the call when there
+ * is nothing to prepare. Updates apply in call order: while an earlier update is still waiting, later ones wait
+ * behind it instead of overtaking it. Resolves when the promise returned by `applyUpdate` does.
+ */
+function scheduleUpdate(preparation: Promise<void> | undefined, applyUpdate: () => Promise<void>): Promise<void> {
+    const previousDelayedUpdate = lastDelayedUpdate;
+    if (!preparation && !previousDelayedUpdate) {
+        return Promise.resolve().then(applyUpdate);
+    }
+
+    let storageWrites: Promise<void> = Promise.resolve();
+    const applied = Promise.all([previousDelayedUpdate, preparation]).then(() => {
+        storageWrites = applyUpdate();
+    });
+
+    const delayedUpdate = applied.then(
+        () => undefined,
+        () => undefined,
+    );
+    lastDelayedUpdate = delayedUpdate;
+    delayedUpdate.then(() => {
+        if (lastDelayedUpdate !== delayedUpdate) {
+            return;
+        }
+        lastDelayedUpdate = undefined;
+    });
+
+    return applied.then(() => storageWrites);
+}
+
 /**
  * Sets multiple keys and values.
  * Serves as core implementation for `Onyx.multiSet()` public function, the difference being
@@ -1251,9 +1332,6 @@ function multiSetWithRetry(data: OnyxMultiSetInput, retryAttempt?: number): Prom
             batch.partial[key] = value;
             batch.previous[key] = previousValue;
         } else {
-            // Non-collection keys are notified inline (cache.set + notifyKey in iteration order)
-            // so re-entrant callbacks (e.g. Onyx.set inside a callback) see consistent cache
-            // and subscriber state, matching the original per-key notification semantics.
             cache.set(key, value);
             // Skip subscriber notification on retry — already notified on attempt 0.
             if (!retryAttempt) {
@@ -1326,7 +1404,7 @@ function multiSetWithRetry(data: OnyxMultiSetInput, retryAttempt?: number): Prom
  * @param params.collection Object collection keyed by individual collection member keys and values
  * @param retryAttempt retry attempt
  */
-function setCollectionWithRetry<TKey extends CollectionKeyBase>({collectionKey, collection}: SetCollectionParams<TKey>, retryAttempt?: number): Promise<void> {
+function setCollectionWithRetry<TKey extends CollectionKeyBase>({collectionKey, collection}: SetCollectionParams<TKey>, retryAttempt?: number, persistedKeys?: Set<OnyxKey>): Promise<void> {
     let resultCollection: OnyxInputKeyValueMapping = collection;
     const resultCollectionKeys = Object.keys(resultCollection);
 
@@ -1358,10 +1436,10 @@ function setCollectionWithRetry<TKey extends CollectionKeyBase>({collectionKey, 
         cancelPendingMergesForCollection(collectionKey);
     }
 
-    return OnyxUtils.getAllKeys().then((persistedKeys) => {
+    const applyWithPersistedKeys = (persistedKeySet: Set<OnyxKey>): Promise<void> => {
         const mutableCollection: OnyxInputKeyValueMapping = {...resultCollection};
 
-        for (const key of persistedKeys) {
+        for (const key of persistedKeySet) {
             if (!key.startsWith(collectionKey)) {
                 continue;
             }
@@ -1374,7 +1452,7 @@ function setCollectionWithRetry<TKey extends CollectionKeyBase>({collectionKey, 
 
         const {pairs: keyValuePairs, keysToRemove: removalCandidates} = OnyxUtils.prepareKeyValuePairsForStorage(mutableCollection, true);
         // Removals of keys that are neither cached nor persisted are no-ops and skipped.
-        const keysToRemove = removalCandidates.filter((key) => cache.get(key) !== undefined || persistedKeys.has(key));
+        const keysToRemove = removalCandidates.filter((key) => cache.get(key) !== undefined || persistedKeySet.has(key));
         // Capture the previous collection before cache mutations so notifyCollection() can diff removed members.
         const previousCollection = OnyxUtils.getCachedCollection(collectionKey);
 
@@ -1391,7 +1469,7 @@ function setCollectionWithRetry<TKey extends CollectionKeyBase>({collectionKey, 
         // RAM-only keys are not supposed to be saved to storage
         if (OnyxKeys.isRamOnlyKey(collectionKey)) {
             OnyxUtils.sendActionToDevTools(OnyxUtils.METHOD.SET_COLLECTION, undefined, mutableCollection);
-            return;
+            return Promise.resolve();
         }
 
         const inFlightKeys = new Set<OnyxKey>(keyValuePairs.map(([key]) => key));
@@ -1409,7 +1487,9 @@ function setCollectionWithRetry<TKey extends CollectionKeyBase>({collectionKey, 
             .then(() => {
                 OnyxUtils.sendActionToDevTools(OnyxUtils.METHOD.SET_COLLECTION, undefined, mutableCollection);
             });
-    });
+    };
+
+    return persistedKeys ? applyWithPersistedKeys(persistedKeys) : OnyxUtils.getAllKeys().then(applyWithPersistedKeys);
 }
 
 /**
@@ -1427,6 +1507,7 @@ function setCollectionWithRetry<TKey extends CollectionKeyBase>({collectionKey, 
 function mergeCollectionWithPatches<TKey extends CollectionKeyBase>(
     {collectionKey, collection, mergeReplaceNullPatches}: MergeCollectionWithPatchesParams<TKey>,
     retryAttempt?: number,
+    persistedKeys?: Set<OnyxKey>,
 ): Promise<void> {
     if (!isValidNonEmptyCollectionForMerge(collection)) {
         Logger.logInfo('mergeCollection() called with invalid or empty value. Skipping this update.');
@@ -1463,156 +1544,161 @@ function mergeCollectionWithPatches<TKey extends CollectionKeyBase>(
         cancelPendingMergesForNullMembers(resultCollection);
     }
 
-    return getAllKeys()
-        .then((persistedKeys) => {
-            // Split to keys that exist in storage and keys that don't. Null members are collected
-            // for one batched removal below; nulls that are neither cached nor persisted are no-ops and skipped.
-            const keysToRemove: OnyxKey[] = [];
-            const keys = resultCollectionKeys.filter((key) => {
-                if (resultCollection[key] === null) {
-                    if (cache.get(key) !== undefined || persistedKeys.has(key)) {
-                        keysToRemove.push(key);
-                    }
-                    return false;
+    const applyWithPersistedKeys = (persistedKeySet: Set<OnyxKey>): Promise<void> => {
+        // Split to keys that exist in storage and keys that don't. Null members are collected
+        // for one batched removal below; nulls that are neither cached nor persisted are no-ops and skipped.
+        const keysToRemove: OnyxKey[] = [];
+        const keys = resultCollectionKeys.filter((key) => {
+            if (resultCollection[key] === null) {
+                if (cache.get(key) !== undefined || persistedKeySet.has(key)) {
+                    keysToRemove.push(key);
                 }
-                return true;
-            });
-
-            // Drop removed members before the pre-warm await below, so a concurrent write to one of
-            // these keys during the pre-warm is not wiped out by a late drop.
-            const removedPreviousValues: OnyxInputKeyValueMapping = {};
-            for (const key of keysToRemove) {
-                removedPreviousValues[key] = cache.get(key);
-                cache.drop(key);
+                return false;
             }
+            return true;
+        });
 
-            // One batched removal = one cross-tab sync event instead of one per key. Issued at drop time
-            // so a concurrent later write to a removed key persists after the removal.
-            const removalPromise =
-                !OnyxKeys.isRamOnlyKey(collectionKey) && keysToRemove.length > 0
-                    ? Storage.removeItems(keysToRemove).catch((error) => Logger.logAlert(`mergeCollection failed to remove keys from storage. Error: ${error}`))
-                    : undefined;
+        // Drop removed members before the pre-warm await below, so a concurrent write to one of
+        // these keys during the pre-warm is not wiped out by a late drop.
+        const removedPreviousValues: OnyxInputKeyValueMapping = {};
+        for (const key of keysToRemove) {
+            removedPreviousValues[key] = cache.get(key);
+            cache.drop(key);
+        }
 
-            const existingKeys = keys.filter((key) => persistedKeys.has(key));
+        // One batched removal = one cross-tab sync event instead of one per key. Issued at drop time
+        // so a concurrent later write to a removed key persists after the removal.
+        const removalPromise =
+            !OnyxKeys.isRamOnlyKey(collectionKey) && keysToRemove.length > 0
+                ? Storage.removeItems(keysToRemove).catch((error) => Logger.logAlert(`mergeCollection failed to remove keys from storage. Error: ${error}`))
+                : undefined;
 
-            const cachedCollectionForExistingKeys = getCachedCollection(collectionKey, existingKeys);
+        const existingKeys = keys.filter((key) => persistedKeySet.has(key));
 
-            const existingKeyCollection = existingKeys.reduce((obj: OnyxInputKeyValueMapping, key) => {
-                const {isCompatible, existingValueType, newValueType, isEmptyArrayCoercion} = utils.checkCompatibilityWithExistingValue(
-                    resultCollection[key],
-                    cachedCollectionForExistingKeys[key],
-                );
+        const cachedCollectionForExistingKeys = getCachedCollection(collectionKey, existingKeys);
 
-                if (isEmptyArrayCoercion) {
-                    // Merging an object into an empty array isn't semantically correct, but we allow it
-                    // in case we accidentally encoded an empty object as an empty array in PHP. If you're
-                    // looking at a bugbot from this message, we're probably missing that key in OnyxKeys::KEYS_REQUIRING_EMPTY_OBJECT
-                    Logger.logAlert(`[ENSURE_BUGBOT] Onyx mergeCollection called on key "${key}" whose existing value is an empty array. Will coerce to object.`);
-                }
-                if (!isCompatible) {
-                    Logger.logAlert(logMessages.incompatibleUpdateAlert(key, 'mergeCollection', existingValueType, newValueType));
-                    return obj;
-                }
+        const existingKeyCollection = existingKeys.reduce((obj: OnyxInputKeyValueMapping, key) => {
+            const {isCompatible, existingValueType, newValueType, isEmptyArrayCoercion} = utils.checkCompatibilityWithExistingValue(
+                resultCollection[key],
+                cachedCollectionForExistingKeys[key],
+            );
 
-                // eslint-disable-next-line no-param-reassign
-                obj[key] = resultCollection[key];
+            if (isEmptyArrayCoercion) {
+                // Merging an object into an empty array isn't semantically correct, but we allow it
+                // in case we accidentally encoded an empty object as an empty array in PHP. If you're
+                // looking at a bugbot from this message, we're probably missing that key in OnyxKeys::KEYS_REQUIRING_EMPTY_OBJECT
+                Logger.logAlert(`[ENSURE_BUGBOT] Onyx mergeCollection called on key "${key}" whose existing value is an empty array. Will coerce to object.`);
+            }
+            if (!isCompatible) {
+                Logger.logAlert(logMessages.incompatibleUpdateAlert(key, 'mergeCollection', existingValueType, newValueType));
                 return obj;
-            }, {}) as Record<OnyxKey, OnyxInput<TKey>>;
-
-            const newCollection: Record<OnyxKey, OnyxInput<TKey>> = {};
-            for (const key of keys) {
-                if (persistedKeys.has(key)) {
-                    continue;
-                }
-                newCollection[key] = resultCollection[key];
             }
 
-            // When (multi-)merging the values with the existing values in storage,
-            // we don't want to remove nested null values from the data that we pass to the storage layer,
-            // because the storage layer uses them to remove nested keys from storage natively.
-            const {pairs: keyValuePairsForExistingCollection} = prepareKeyValuePairsForStorage(existingKeyCollection, false, mergeReplaceNullPatches);
+            // eslint-disable-next-line no-param-reassign
+            obj[key] = resultCollection[key];
+            return obj;
+        }, {}) as Record<OnyxKey, OnyxInput<TKey>>;
 
-            // We can safely remove nested null values when using (multi-)set,
-            // because we will simply overwrite the existing values in storage.
-            const {pairs: keyValuePairsForNewCollection} = prepareKeyValuePairsForStorage(newCollection, true);
+        const newCollection: Record<OnyxKey, OnyxInput<TKey>> = {};
+        for (const key of keys) {
+            if (persistedKeySet.has(key)) {
+                continue;
+            }
+            newCollection[key] = resultCollection[key];
+        }
 
-            // finalMergedCollection contains all the keys that were merged, without the keys of incompatible updates
-            const finalMergedCollection = {
-                ...existingKeyCollection,
-                ...newCollection,
-            };
+        // When (multi-)merging the values with the existing values in storage,
+        // we don't want to remove nested null values from the data that we pass to the storage layer,
+        // because the storage layer uses them to remove nested keys from storage natively.
+        const {pairs: keyValuePairsForExistingCollection} = prepareKeyValuePairsForStorage(existingKeyCollection, false, mergeReplaceNullPatches);
 
-            // Pre-warm cache for cache-miss existingKeys so cache.merge() merges the new delta into
-            // the real previous storage value. Fast path (all warm) skips the pre-warm to preserve
-            // promise-chain depth; slow path batches the misses into one Storage.multiGet.
-            const hasColdExistingKey = existingKeys.some((key) => !cache.hasCacheForKey(key));
-            // Swallow pre-warm read failures so a transient Storage.multiGet rejection doesn't
-            // skip the cache.merge() + notifyCollection() below. Subscribers still see the merge even
-            // when storage reads fail.
-            const prewarmPromise = hasColdExistingKey
-                ? multiGet(existingKeys).catch((err) => Logger.logInfo(`mergeCollectionWithPatches pre-warm failed; proceeding with cache-only merge. Error: ${err}`))
-                : Promise.resolve();
-            return prewarmPromise.then(() => {
-                // Capture previous values from the (now-warm) cache for the subscriber diff, then update
-                // cache and notify subscribers synchronously BEFORE issuing storage writes. This matches
-                // the cache-first / storage-second invariant followed by every other Onyx write method
-                // (setWithRetry, applyMerge, setCollectionWithRetry, partialSetCollection, clear),
-                // ensuring subscribers still reflect the merged data even if the subsequent storage
-                // write fails.
-                const previousCollection = getCachedCollection(collectionKey, existingKeys);
+        // We can safely remove nested null values when using (multi-)set,
+        // because we will simply overwrite the existing values in storage.
+        const {pairs: keyValuePairsForNewCollection} = prepareKeyValuePairsForStorage(newCollection, true);
 
-                cache.merge(finalMergedCollection);
-                // Skip subscriber notification on retry — already notified on attempt 0.
-                if (!retryAttempt) {
-                    const partialForNotify = keysToRemove.length > 0 ? {...finalMergedCollection, ...Object.fromEntries(keysToRemove.map((key) => [key, undefined]))} : finalMergedCollection;
-                    const previousForNotify = keysToRemove.length > 0 ? {...previousCollection, ...removedPreviousValues} : previousCollection;
-                    if (Object.keys(partialForNotify).length > 0) {
-                        notifyCollection(collectionKey, partialForNotify, previousForNotify);
-                    }
+        // finalMergedCollection contains all the keys that were merged, without the keys of incompatible updates
+        const finalMergedCollection = {
+            ...existingKeyCollection,
+            ...newCollection,
+        };
+
+        const applyToCache = (): Promise<void> => {
+            // Capture previous values from the (now-warm) cache for the subscriber diff, then update
+            // cache and notify subscribers synchronously BEFORE issuing storage writes. This matches
+            // the cache-first / storage-second invariant followed by every other Onyx write method
+            // (setWithRetry, applyMerge, setCollectionWithRetry, partialSetCollection, clear),
+            // ensuring subscribers still reflect the merged data even if the subsequent storage
+            // write fails.
+            const previousCollection = getCachedCollection(collectionKey, existingKeys);
+
+            cache.merge(finalMergedCollection);
+            // Skip subscriber notification on retry — already notified on attempt 0.
+            if (!retryAttempt) {
+                const partialForNotify = keysToRemove.length > 0 ? {...finalMergedCollection, ...Object.fromEntries(keysToRemove.map((key) => [key, undefined]))} : finalMergedCollection;
+                const previousForNotify = keysToRemove.length > 0 ? {...previousCollection, ...removedPreviousValues} : previousCollection;
+                if (Object.keys(partialForNotify).length > 0) {
+                    notifyCollection(collectionKey, partialForNotify, previousForNotify);
                 }
+            }
 
-                const promises = [];
+            const promises = [];
 
-                if (removalPromise) {
-                    promises.push(removalPromise);
-                }
+            if (removalPromise) {
+                promises.push(removalPromise);
+            }
 
-                // New keys go through multiSet and existing keys through multiMerge. multiMerge on a
-                // missing key stores the value just like multiSet across all backends; splitting them lets
-                // multiSet strip nested nulls (the merge layer keeps them to delete nested storage keys).
-                // We can skip this step for RAM-only keys as they should never be saved to storage
-                if (!OnyxKeys.isRamOnlyKey(collectionKey) && keyValuePairsForExistingCollection.length > 0) {
-                    promises.push(Storage.multiMerge(keyValuePairsForExistingCollection));
-                }
+            // New keys go through multiSet and existing keys through multiMerge. multiMerge on a
+            // missing key stores the value just like multiSet across all backends; splitting them lets
+            // multiSet strip nested nulls (the merge layer keeps them to delete nested storage keys).
+            // We can skip this step for RAM-only keys as they should never be saved to storage
+            if (!OnyxKeys.isRamOnlyKey(collectionKey) && keyValuePairsForExistingCollection.length > 0) {
+                promises.push(Storage.multiMerge(keyValuePairsForExistingCollection));
+            }
 
-                // We can skip this step for RAM-only keys as they should never be saved to storage
-                if (!OnyxKeys.isRamOnlyKey(collectionKey) && keyValuePairsForNewCollection.length > 0) {
-                    promises.push(Storage.multiSet(keyValuePairsForNewCollection));
-                }
+            // We can skip this step for RAM-only keys as they should never be saved to storage
+            if (!OnyxKeys.isRamOnlyKey(collectionKey) && keyValuePairsForNewCollection.length > 0) {
+                promises.push(Storage.multiSet(keyValuePairsForNewCollection));
+            }
 
-                const inFlightKeys = new Set<OnyxKey>(Object.keys(finalMergedCollection));
+            const inFlightKeys = new Set<OnyxKey>(Object.keys(finalMergedCollection));
 
-                return Promise.all(promises)
-                    .then(() => StorageCircuitBreaker.recordWriteSuccess())
-                    .catch((error) =>
-                        retryOperation(
-                            error,
-                            mergeCollectionWithPatches,
-                            {
-                                collectionKey,
-                                collection: resultCollection as OnyxMergeCollectionInput<TKey>,
-                                mergeReplaceNullPatches,
-                            },
-                            retryAttempt,
-                            inFlightKeys,
-                        ),
-                    )
-                    .then(() => {
-                        sendActionToDevTools(METHOD.MERGE_COLLECTION, undefined, resultCollection);
-                    });
-            });
-        })
-        .then(() => undefined);
+            return Promise.all(promises)
+                .then(() => StorageCircuitBreaker.recordWriteSuccess())
+                .catch((error) =>
+                    retryOperation(
+                        error,
+                        mergeCollectionWithPatches,
+                        {
+                            collectionKey,
+                            collection: resultCollection as OnyxMergeCollectionInput<TKey>,
+                            mergeReplaceNullPatches,
+                        },
+                        retryAttempt,
+                        inFlightKeys,
+                    ),
+                )
+                .then(() => {
+                    sendActionToDevTools(METHOD.MERGE_COLLECTION, undefined, resultCollection);
+                });
+        };
+
+        // Pre-warm cache for cache-miss existingKeys so cache.merge() merges the new delta into
+        // the real previous storage value. When every key is warm the merge applies right away;
+        // otherwise the misses are batched into one Storage.multiGet.
+        const hasColdExistingKey = existingKeys.some((key) => !cache.hasCacheForKey(key));
+        if (!hasColdExistingKey) {
+            return applyToCache();
+        }
+
+        // Swallow pre-warm read failures so a transient Storage.multiGet rejection doesn't
+        // skip the cache.merge() + notifyCollection() below. Subscribers still see the merge even
+        // when storage reads fail.
+        return multiGet(existingKeys)
+            .catch((err) => Logger.logInfo(`mergeCollectionWithPatches pre-warm failed; proceeding with cache-only merge. Error: ${err}`))
+            .then(applyToCache);
+    };
+
+    return persistedKeys ? applyWithPersistedKeys(persistedKeys) : getAllKeys().then(applyWithPersistedKeys);
 }
 
 /**
@@ -1625,7 +1711,7 @@ function mergeCollectionWithPatches<TKey extends CollectionKeyBase>(
  * @param params.collection Object collection keyed by individual collection member keys and values
  * @param retryAttempt retry attempt
  */
-function partialSetCollection<TKey extends CollectionKeyBase>({collectionKey, collection}: SetCollectionParams<TKey>, retryAttempt?: number): Promise<void> {
+function partialSetCollection<TKey extends CollectionKeyBase>({collectionKey, collection}: SetCollectionParams<TKey>, retryAttempt?: number, persistedKeys?: Set<OnyxKey>): Promise<void> {
     let resultCollection: OnyxInputKeyValueMapping = collection;
     let resultCollectionKeys = Object.keys(resultCollection);
 
@@ -1657,12 +1743,12 @@ function partialSetCollection<TKey extends CollectionKeyBase>({collectionKey, co
         cancelPendingMergesForKeys(resultCollectionKeys);
     }
 
-    return getAllKeys().then((persistedKeys) => {
+    const applyWithPersistedKeys = (persistedKeySet: Set<OnyxKey>): Promise<void> => {
         const mutableCollection: OnyxInputKeyValueMapping = {...resultCollection};
-        const existingKeys = resultCollectionKeys.filter((key) => persistedKeys.has(key));
+        const existingKeys = resultCollectionKeys.filter((key) => persistedKeySet.has(key));
         const {pairs: keyValuePairs, keysToRemove: removalCandidates} = prepareKeyValuePairsForStorage(mutableCollection, true);
         // Removals of keys that are neither cached nor persisted are no-ops and skipped.
-        const keysToRemove = removalCandidates.filter((key) => cache.get(key) !== undefined || persistedKeys.has(key));
+        const keysToRemove = removalCandidates.filter((key) => cache.get(key) !== undefined || persistedKeySet.has(key));
         // Capture the previous collection before cache mutations so notifyCollection() can diff removed members.
         const previousCollection = getCachedCollection(collectionKey, existingKeys);
 
@@ -1678,7 +1764,7 @@ function partialSetCollection<TKey extends CollectionKeyBase>({collectionKey, co
 
         if (OnyxKeys.isRamOnlyKey(collectionKey)) {
             sendActionToDevTools(METHOD.SET_COLLECTION, undefined, mutableCollection);
-            return;
+            return Promise.resolve();
         }
 
         const inFlightKeys = new Set<OnyxKey>(keyValuePairs.map(([key]) => key));
@@ -1696,7 +1782,9 @@ function partialSetCollection<TKey extends CollectionKeyBase>({collectionKey, co
             .then(() => {
                 sendActionToDevTools(METHOD.SET_COLLECTION, undefined, mutableCollection);
             });
-    });
+    };
+
+    return persistedKeys ? applyWithPersistedKeys(persistedKeys) : getAllKeys().then(applyWithPersistedKeys);
 }
 
 function logKeyChanged(onyxMethod: Extract<OnyxMethod, 'set' | 'merge'>, key: OnyxKey, value: unknown, hasChanged: boolean) {
@@ -1720,6 +1808,8 @@ function resetDeferredInitTask() {
 function clearOnyxUtilsInternals() {
     mergeQueue = {};
     mergeQueuePromise = {};
+    lastDelayedUpdate = undefined;
+    preservePendingMergesDepth = 0;
     PendingWrites.clearPendingWrites();
 }
 
@@ -1762,6 +1852,7 @@ const OnyxUtils = {
     setSkippableCollectionMemberIDs,
     getSnapshotMergeKeys,
     setSnapshotMergeKeys,
+    isSkippableCollectionMember,
     reduceCollectionWithSelector,
     updateSnapshots,
     mergeCollectionWithPatches,
@@ -1769,6 +1860,9 @@ const OnyxUtils = {
     logKeyChanged,
     logKeyRemoved,
     setWithRetry,
+    scheduleUpdate,
+    getLastDelayedUpdate,
+    preservePendingMerges,
     multiSetWithRetry,
     setCollectionWithRetry,
 };
