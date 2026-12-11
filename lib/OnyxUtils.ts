@@ -5,7 +5,6 @@ import * as Logger from './Logger';
 import cache, {TASK} from './OnyxCache';
 import OnyxKeys from './OnyxKeys';
 import PendingWrites from './PendingWrites';
-import OnyxMerge from './OnyxMerge';
 import StorageCircuitBreaker from './StorageCircuitBreaker';
 import onyxSubscriptionManager from './OnyxSubscriptionManager';
 import Storage from './storage';
@@ -752,7 +751,29 @@ function hasPendingMergeForKey(key: OnyxKey): boolean {
     return !!mergeQueue[key];
 }
 
+/** Depth of `preservePendingMerges` calls currently running. */
+let preservePendingMergesDepth = 0;
+
+/**
+ * Runs `applyWrites` so the writes it makes keep the merges queued for their keys instead of cancelling them.
+ * `Onyx.update` uses it: a merge still queued when the update applies was called after it, so it must apply on top.
+ * The queued merge then reads the value the update left, not the one it read before.
+ */
+function preservePendingMerges<T>(applyWrites: () => T): T {
+    preservePendingMergesDepth++;
+    try {
+        return applyWrites();
+    } finally {
+        preservePendingMergesDepth--;
+    }
+}
+
 function cancelPendingMergesForKey(key: OnyxKey): void {
+    const queuedChanges = mergeQueue[key];
+    if (queuedChanges && preservePendingMergesDepth > 0) {
+        mergeQueuesWithStaleRead.add(queuedChanges);
+        return;
+    }
     delete mergeQueue[key];
     delete mergeQueuePromise[key];
 }
@@ -1119,7 +1140,11 @@ function setWithRetry<TKey extends OnyxKey>({key, value, options}: SetParams<TKe
     // When we use Onyx.set to set a key we want to clear the current delta changes from Onyx.merge that were queued
     // before the value was set. If Onyx.merge is currently reading the old value from storage, it will then not apply the changes.
     if (OnyxUtils.hasPendingMergeForKey(key)) {
-        delete OnyxUtils.getMergeQueue()[key];
+        if (preservePendingMergesDepth > 0) {
+            mergeQueuesWithStaleRead.add(mergeQueue[key]);
+        } else {
+            delete OnyxUtils.getMergeQueue()[key];
+        }
     }
 
     if (skippableCollectionMemberIDs.size) {
@@ -1195,102 +1220,13 @@ function setWithRetry<TKey extends OnyxKey>({key, value, options}: SetParams<TKe
         });
 }
 
-/**
- * Applies merge changes for `key` on top of `existingValue`. Changes incompatible with the existing value are
- * dropped, a trailing `null` removes the key, and otherwise the merged value is written to the cache, subscribers
- * are notified and the value is persisted. Resolves with the merged value, or `undefined` when nothing was merged.
- */
-function applyMergeChanges<TKey extends OnyxKey>(
-    key: TKey,
-    existingValue: OnyxInput<TKey> | undefined,
-    changes: Array<OnyxValue<OnyxKey>>,
-): Promise<{mergedValue: OnyxInput<TKey>} | undefined> {
-    try {
-        const validChanges = changes.filter((change) => {
-            const {isCompatible, existingValueType, newValueType, isEmptyArrayCoercion} = utils.checkCompatibilityWithExistingValue(change, existingValue);
-            if (isEmptyArrayCoercion) {
-                // Merging an object into an empty array isn't semantically correct, but we allow it
-                // in case we accidentally encoded an empty object as an empty array in PHP. If you're
-                // looking at a bugbot from this message, we're probably missing that key in OnyxKeys::KEYS_REQUIRING_EMPTY_OBJECT
-                Logger.logAlert(`[ENSURE_BUGBOT] Onyx merge called on key "${key}" whose existing value is an empty array. Will coerce to object.`);
-            }
-            if (!isCompatible) {
-                Logger.logAlert(logMessages.incompatibleUpdateAlert(key, 'merge', existingValueType, newValueType));
-            }
-            return isCompatible;
-        }) as Array<OnyxInput<TKey>>;
-
-        if (!validChanges.length) {
-            return Promise.resolve(undefined);
-        }
-
-        // If the last change is null, we can just delete the key.
-        // Therefore, we don't need to further broadcast and update the value so we can return early.
-        if (validChanges.at(-1) === null) {
-            OnyxUtils.remove(key);
-            OnyxUtils.logKeyRemoved(OnyxUtils.METHOD.MERGE, key);
-            return Promise.resolve(undefined);
-        }
-
-        return OnyxMerge.applyMerge(key, existingValue, validChanges);
-    } catch (error) {
-        Logger.logAlert(`An error occurred while applying merge for key: ${key}, Error: ${error instanceof Error ? error.toString() : String(error)}`);
-        return Promise.resolve(undefined);
-    }
-}
-
-/**
- * Merges `changes` into `key` as part of an `Onyx.update`, synchronously writing the cache. An `Onyx.merge` still
- * queued for the key was called after the update, so it is left to apply on top once it runs.
- */
-function mergeInUpdate(key: OnyxKey, changes: Array<OnyxValue<OnyxKey>>): Promise<void> {
-    if (isSkippableCollectionMember(key)) {
-        return Promise.resolve();
-    }
-
-    // Top-level undefined values are ignored, as in `Onyx.merge`.
-    const definedChanges = changes.filter((change) => change !== undefined);
-    if (!definedChanges.length) {
-        return Promise.resolve();
-    }
-
-    const existingValue = cache.hasCacheForKey(key) ? (cache.get(key) as OnyxInput<OnyxKey> | undefined) : undefined;
-    return applyMergeChanges(key, existingValue, definedChanges).then((result) => {
-        if (!result) {
-            return;
-        }
-        sendActionToDevTools(METHOD.MERGE, key, definedChanges.at(-1), result.mergedValue);
-    });
-}
-
-/**
- * Loads what `Onyx.update` reads from storage, so it can then apply its writes synchronously: the persisted key
- * index when it has not been read yet, and the stored values of merge targets that were evicted from the cache.
- * Returns `undefined` when there is nothing to load.
- */
-function prepareSynchronousApply(mergeTargetKeys: OnyxKey[]): Promise<void> | undefined {
-    const loadEvictedMergeTargets = (persistedKeys: Set<OnyxKey>): Promise<void> | undefined => {
-        const evictedKeys = mergeTargetKeys.filter((key) => persistedKeys.has(key) && !cache.hasCacheForKey(key));
-        if (!evictedKeys.length) {
-            return undefined;
-        }
-
-        // A failed read leaves the merge to apply onto what the cache holds, as `Onyx.mergeCollection` does.
-        return multiGet(evictedKeys as CollectionKeyBase[]).then(
-            () => undefined,
-            (error) => Logger.logInfo(`Onyx.update could not read evicted keys before applying. Proceeding with cache-only merge. Error: ${error}`),
-        );
-    };
-
-    const cachedKeys = cache.getAllKeys();
-    if (cachedKeys.size > 0) {
-        return loadEvictedMergeTargets(cachedKeys);
-    }
-    return getAllKeys().then(loadEvictedMergeTargets);
-}
-
 /** The latest `Onyx.update` still waiting to apply because it, or an update before it, had to load from storage first. */
 let lastDelayedUpdate: Promise<void> | undefined;
+
+/** Resolves once the latest delayed `Onyx.update` has applied, or `undefined` when none is waiting. */
+function getLastDelayedUpdate(): Promise<void> | undefined {
+    return lastDelayedUpdate;
+}
 
 /**
  * Schedules an `Onyx.update` to apply its writes once `preparation` settles, or a microtask after the call when there
@@ -1873,6 +1809,7 @@ function clearOnyxUtilsInternals() {
     mergeQueue = {};
     mergeQueuePromise = {};
     lastDelayedUpdate = undefined;
+    preservePendingMergesDepth = 0;
     PendingWrites.clearPendingWrites();
 }
 
@@ -1923,10 +1860,9 @@ const OnyxUtils = {
     logKeyChanged,
     logKeyRemoved,
     setWithRetry,
-    applyMergeChanges,
-    mergeInUpdate,
-    prepareSynchronousApply,
     scheduleUpdate,
+    getLastDelayedUpdate,
+    preservePendingMerges,
     multiSetWithRetry,
     setCollectionWithRetry,
 };

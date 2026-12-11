@@ -3,6 +3,7 @@ import type {OnyxKey, OnyxUpdate} from '../../lib/types';
 
 import Onyx from '../../lib';
 import cache from '../../lib/OnyxCache';
+import OnyxUtils from '../../lib/OnyxUtils';
 import waitForPromisesToResolve from '../utils/waitForPromisesToResolve';
 
 const ONYX_KEYS = {
@@ -77,7 +78,7 @@ describe('Onyx.update atomicity', () => {
         return Onyx.clear();
     });
 
-    it('applies every key of an update to the cache before notifying any subscriber', async () => {
+    it('should apply every key of an update to the cache before notifying any subscriber', async () => {
         // Given existing values for keys written by every update path: single-key set and merge, a
         // mergeCollection, two merges into the same collection (grouped into one mergeCollection), a set into
         // another collection (grouped into a partial setCollection), and a merge into a key with no value yet
@@ -131,7 +132,7 @@ describe('Onyx.update atomicity', () => {
         expect(recorder.observations.filter(({missing}) => missing.length > 0)).toEqual([]);
     });
 
-    it('applies a setCollection and the snapshot merges of an update together with its other keys', async () => {
+    it('should apply a setCollection and the snapshot merges of an update together with its other keys', async () => {
         // Given a snapshot that holds a report, an existing single key and an existing policy collection
         await Onyx.multiSet({
             [ONYX_KEYS.FIRST]: {value: 0},
@@ -165,7 +166,7 @@ describe('Onyx.update atomicity', () => {
         expect(cache.get(POLICY_1)).toBeUndefined();
     });
 
-    it('adds new collection members in the same key order regardless of the update path that writes them', async () => {
+    it('should add new collection members in the same key order regardless of the update path that writes them', async () => {
         // Given a collection with no members yet, and a single key
         await waitForPromisesToResolve();
 
@@ -184,7 +185,7 @@ describe('Onyx.update atomicity', () => {
         expect(Object.keys(cache.getCollectionData(ONYX_KEYS.COLLECTION.REPORT) ?? {})).toEqual([`${ONYX_KEYS.COLLECTION.REPORT}3`, `${ONYX_KEYS.COLLECTION.REPORT}4`, REPORT_1, REPORT_2]);
     });
 
-    it('notifies a collection subscriber once for an update that writes the collection through several paths', async () => {
+    it('should notify a collection subscriber once for an update that writes the collection through several paths', async () => {
         // Given a subscriber to the report collection
         await Onyx.multiSet({[REPORT_1]: {value: 0}, [REPORT_2]: {value: 0}});
         await waitForPromisesToResolve();
@@ -205,60 +206,108 @@ describe('Onyx.update atomicity', () => {
         expect(callback).toHaveBeenLastCalledWith({[REPORT_1]: {value: 1}, [REPORT_2]: {value: 1}}, ONYX_KEYS.COLLECTION.REPORT);
     });
 
-    it('reads merge targets evicted from the cache before applying, keeping the update atomic', async () => {
-        // Given two report members and a single key in storage, with one member and the single key evicted from the cache
-        await Onyx.multiSet({[ONYX_KEYS.FIRST]: {stored: true}, [REPORT_1]: {stored: true}, [REPORT_2]: {value: 0}, [ONYX_KEYS.SECOND]: {value: 0}});
+    it('should apply updates in call order when an earlier one waits for a pending clear', async () => {
+        // Given a key with a value and an Onyx.clear still running, so the next update has to wait for it
+        await Onyx.set(ONYX_KEYS.SECOND, {value: 0});
         await waitForPromisesToResolve();
-        for (const key of [ONYX_KEYS.FIRST, REPORT_1]) {
-            cache.drop(key);
-            cache.addKey(key);
-        }
+        Onyx.clear();
 
-        const expected = {
-            [ONYX_KEYS.FIRST]: {stored: true, value: 1},
-            [REPORT_1]: {stored: true, value: 1},
-            [REPORT_2]: {value: 1},
-            [ONYX_KEYS.SECOND]: {value: 1},
-        };
-        const recorder = recordCacheStateOnNotify([ONYX_KEYS.FIRST, ONYX_KEYS.COLLECTION.REPORT, ONYX_KEYS.SECOND], expected);
-        await waitForPromisesToResolve();
-        recorder.start();
-
-        // When one update merges into both evicted keys and writes the others
-        await Onyx.update([
-            {onyxMethod: Onyx.METHOD.MERGE, key: ONYX_KEYS.FIRST, value: {value: 1}},
-            {onyxMethod: Onyx.METHOD.MERGE, key: REPORT_1, value: {value: 1}},
-            {onyxMethod: Onyx.METHOD.MERGE, key: REPORT_2, value: {value: 1}},
-            {onyxMethod: Onyx.METHOD.SET, key: ONYX_KEYS.SECOND, value: {value: 1}},
-        ] as Array<OnyxUpdate<OnyxKey>>);
-        recorder.stop();
-
-        // Then the merges landed on the stored values, and every notification saw the whole update
-        expect(recorder.observations.filter(({missing}) => missing.length > 0)).toEqual([]);
-        expect(recorder.observations.map(({key}) => key).sort()).toEqual([ONYX_KEYS.FIRST, ONYX_KEYS.COLLECTION.REPORT, ONYX_KEYS.SECOND].sort());
-    });
-
-    it('applies updates in call order when an earlier one has to read from storage first', async () => {
-        // Given a key in storage that was evicted from the cache, and another key with a value
-        await Onyx.multiSet({[ONYX_KEYS.FIRST]: {stored: true}, [ONYX_KEYS.SECOND]: {value: 0}});
-        await waitForPromisesToResolve();
-        cache.drop(ONYX_KEYS.FIRST);
-        cache.addKey(ONYX_KEYS.FIRST);
-
-        // When an update merging into the evicted key sets the other key, and a later update in the same tick sets it again
-        const firstUpdate = Onyx.update([
-            {onyxMethod: Onyx.METHOD.MERGE, key: ONYX_KEYS.FIRST, value: {value: 1}},
-            {onyxMethod: Onyx.METHOD.SET, key: ONYX_KEYS.SECOND, value: {value: 'first update'}},
-        ] as Array<OnyxUpdate<OnyxKey>>);
+        // When an update sets the key while the clear runs, and a later update in the same tick sets it again
+        const firstUpdate = Onyx.update([{onyxMethod: Onyx.METHOD.SET, key: ONYX_KEYS.SECOND, value: {value: 'first update'}}] as Array<OnyxUpdate<OnyxKey>>);
         const secondUpdate = Onyx.update([{onyxMethod: Onyx.METHOD.SET, key: ONYX_KEYS.SECOND, value: {value: 'second update'}}] as Array<OnyxUpdate<OnyxKey>>);
         await Promise.all([firstUpdate, secondUpdate]);
 
-        // Then the later update wins, even though the earlier one waited for the stored value before applying
+        // Then the later update wins, even though the earlier one waited for the clear before applying
         expect(cache.get(ONYX_KEYS.SECOND)).toEqual({value: 'second update'});
-        expect(cache.get(ONYX_KEYS.FIRST)).toEqual({stored: true, value: 1});
     });
 
-    it('applies an Onyx.merge queued before the update first, keeping call order', async () => {
+    it('should deliver the reset of a CLEAR in the update together with the update writes', async () => {
+        // Given a key with a value and a subscriber recording what it reads on each notification
+        await Onyx.set(ONYX_KEYS.FIRST, {value: 0});
+        await waitForPromisesToResolve();
+        const readValues: unknown[] = [];
+        connections.push(Onyx.connect({key: ONYX_KEYS.FIRST, callback: () => readValues.push(cache.get(ONYX_KEYS.FIRST))}));
+        await waitForPromisesToResolve();
+        readValues.length = 0;
+
+        // When one update clears Onyx and sets the key again
+        await Onyx.update([
+            {onyxMethod: Onyx.METHOD.CLEAR, key: ''},
+            {onyxMethod: Onyx.METHOD.SET, key: ONYX_KEYS.FIRST, value: {value: 1}},
+        ] as Array<OnyxUpdate<OnyxKey>>);
+        await waitForPromisesToResolve();
+
+        // Then the subscriber never sees the cleared value, only the value the whole update leaves
+        expect(readValues).toEqual([{value: 1}]);
+    });
+
+    it('should apply an Onyx.merge called right after an update that waits for a pending clear on top of it', async () => {
+        // Given a key with a value and an Onyx.clear still running, so the update has to wait for it
+        await Onyx.set(ONYX_KEYS.FIRST, {value: 0});
+        await waitForPromisesToResolve();
+        Onyx.clear();
+
+        // When an update merges the key and an Onyx.merge to the same field is called right after
+        const updatePromise = Onyx.update([{onyxMethod: Onyx.METHOD.MERGE, key: ONYX_KEYS.FIRST, value: {value: 1, fromUpdate: true}}] as Array<OnyxUpdate<OnyxKey>>);
+        const mergePromise = Onyx.merge(ONYX_KEYS.FIRST, {value: 2});
+        await Promise.all([updatePromise, mergePromise]);
+        await waitForPromisesToResolve();
+
+        // Then the later merge wins, and the update's other fields survive
+        expect(cache.get(ONYX_KEYS.FIRST)).toEqual({value: 2, fromUpdate: true});
+    });
+
+    it('should keep an Onyx.merge called right after an update that sets the key', async () => {
+        // Given an existing value
+        await Onyx.set(ONYX_KEYS.FIRST, {value: 0});
+        await waitForPromisesToResolve();
+
+        // When an update sets the key and an Onyx.merge to another field is called right after, in the same tick
+        const updatePromise = Onyx.update([{onyxMethod: Onyx.METHOD.SET, key: ONYX_KEYS.FIRST, value: {value: 1}}] as Array<OnyxUpdate<OnyxKey>>);
+        const mergePromise = Onyx.merge(ONYX_KEYS.FIRST, {fromMerge: true});
+        await Promise.all([updatePromise, mergePromise]);
+        await waitForPromisesToResolve();
+
+        // Then the merge applies on top of the set instead of being dropped
+        expect(cache.get(ONYX_KEYS.FIRST)).toEqual({value: 1, fromMerge: true});
+    });
+
+    it('should apply an Onyx.merge called right after an update that removes the key onto nothing', async () => {
+        // Given an existing value
+        await Onyx.set(ONYX_KEYS.FIRST, {value: 0, old: true});
+        await waitForPromisesToResolve();
+
+        // When an update removes the key and an Onyx.merge is called right after, in the same tick
+        const updatePromise = Onyx.update([{onyxMethod: Onyx.METHOD.SET, key: ONYX_KEYS.FIRST, value: null}] as Array<OnyxUpdate<OnyxKey>>);
+        const mergePromise = Onyx.merge(ONYX_KEYS.FIRST, {value: 1});
+        await Promise.all([updatePromise, mergePromise]);
+        await waitForPromisesToResolve();
+
+        // Then the merge does not bring back the value it read before the update removed it
+        expect(cache.get(ONYX_KEYS.FIRST)).toEqual({value: 1});
+    });
+
+    it('should apply the rest of an update when one of its writes throws', async () => {
+        // Given two keys with values, and a set that throws once
+        await Onyx.multiSet({[ONYX_KEYS.FIRST]: {value: 0}, [ONYX_KEYS.SECOND]: {value: 0}});
+        await waitForPromisesToResolve();
+        const setSpy = jest.spyOn(OnyxUtils, 'setWithRetry').mockImplementationOnce(() => {
+            throw new Error('failed');
+        });
+
+        // When one update sets the first key and merges the second
+        await Onyx.update([
+            {onyxMethod: Onyx.METHOD.SET, key: ONYX_KEYS.FIRST, value: {value: 1}},
+            {onyxMethod: Onyx.METHOD.MERGE, key: ONYX_KEYS.SECOND, value: {value: 1}},
+        ] as Array<OnyxUpdate<OnyxKey>>);
+        setSpy.mockRestore();
+
+        // Then the failing set is skipped and the merge still applies
+        expect(cache.get(ONYX_KEYS.FIRST)).toEqual({value: 0});
+        expect(cache.get(ONYX_KEYS.SECOND)).toEqual({value: 1});
+    });
+
+    it('should apply an Onyx.merge queued before the update first, keeping call order', async () => {
         // Given existing values for a single key and a collection member that the update will group
         await Onyx.multiSet({[ONYX_KEYS.FIRST]: {value: 0}, [POLICY_1]: {value: 0}});
         await waitForPromisesToResolve();
@@ -278,7 +327,7 @@ describe('Onyx.update atomicity', () => {
         expect(cache.get(POLICY_1)).toEqual({value: 2, fromMerge: true});
     });
 
-    it('lands an Onyx.merge called before the update first, then notifies all of the update together', async () => {
+    it('should land an Onyx.merge called before the update first, then notifies all of the update together', async () => {
         // Given a subscriber to a single key and a second key it reads
         await Onyx.multiSet({[ONYX_KEYS.FIRST]: {value: 0}, [ONYX_KEYS.SECOND]: {value: 0}});
         await waitForPromisesToResolve();
@@ -308,7 +357,7 @@ describe('Onyx.update atomicity', () => {
         );
     });
 
-    it('applies an Onyx.merge called right after the update on top of it', async () => {
+    it('should apply an Onyx.merge called right after the update on top of it', async () => {
         // Given an existing value
         await Onyx.set(ONYX_KEYS.FIRST, {value: 0});
         await waitForPromisesToResolve();
@@ -323,7 +372,7 @@ describe('Onyx.update atomicity', () => {
         expect(cache.get(ONYX_KEYS.FIRST)).toEqual({value: 2, fromUpdate: true});
     });
 
-    it('applies the update after the call returns, so code right after the call reads the previous values', async () => {
+    it('should apply the update after the call returns, so code right after the call reads the previous values', async () => {
         // Given an existing value and a subscriber to it
         await Onyx.set(ONYX_KEYS.FIRST, {value: 0});
         await waitForPromisesToResolve();
@@ -345,7 +394,7 @@ describe('Onyx.update atomicity', () => {
         expect(callback).toHaveBeenCalledTimes(1);
     });
 
-    it('applies an update that follows an Onyx.clear after the clear, so the clear does not wipe it', async () => {
+    it('should apply an update that follows an Onyx.clear after the clear, so the clear does not wipe it', async () => {
         // Given an existing value
         await Onyx.set(ONYX_KEYS.FIRST, {value: 0});
         await waitForPromisesToResolve();
@@ -363,7 +412,7 @@ describe('Onyx.update atomicity', () => {
         expect(cache.get(ONYX_KEYS.SECOND)).toEqual({value: 1});
     });
 
-    it('notifies subscribers of an Onyx.multiSet only after every key is in the cache', async () => {
+    it('should notify subscribers of an Onyx.multiSet only after every key is in the cache', async () => {
         // Given existing values for two single keys and a collection member
         await Onyx.multiSet({[ONYX_KEYS.FIRST]: {value: 0}, [ONYX_KEYS.SECOND]: {value: 0}, [REPORT_1]: {value: 0}});
         await waitForPromisesToResolve();
@@ -381,7 +430,7 @@ describe('Onyx.update atomicity', () => {
         expect(recorder.observations.filter(({missing}) => missing.length > 0)).toEqual([]);
     });
 
-    it('delivers the latest cached value when a subscriber writes to a key of the batch while it is being notified', async () => {
+    it('should deliver the latest cached value when a subscriber writes to a key of the batch while it is being notified', async () => {
         // Given a subscriber to the first key that writes the second key when notified
         await Onyx.multiSet({[ONYX_KEYS.FIRST]: {value: 0}, [ONYX_KEYS.SECOND]: {value: 0}});
         await waitForPromisesToResolve();
@@ -390,7 +439,7 @@ describe('Onyx.update atomicity', () => {
             Onyx.connect({
                 key: ONYX_KEYS.FIRST,
                 callback: (value) => {
-                    if (hasWritten || (value as {value: number} | undefined)?.value !== 1) {
+                    if (hasWritten || typeof value !== 'object' || value === null || !('value' in value) || value.value !== 1) {
                         return;
                     }
                     hasWritten = true;

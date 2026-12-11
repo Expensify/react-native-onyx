@@ -453,7 +453,7 @@ describe('OnyxSubscriptionManager', () => {
     });
 
     describe('batch', () => {
-        it('should hold notifications until the batch returns, then deliver each key once with its cached value', () => {
+        it('should hold notifications until the batch returns, then signal each subscriber once', () => {
             // Given a subscriber to a single key
             const callback = jest.fn();
             onyxSubscriptionManager.subscribe(ONYXKEYS.TEST_KEY, callback);
@@ -508,6 +508,25 @@ describe('OnyxSubscriptionManager', () => {
 
             // Then the member subscriber is not notified
             expect(member1Callback).not.toHaveBeenCalled();
+        });
+
+        it('should signal a subscriber to several written keys once per batch', () => {
+            // Given one subscriber to a single key, a collection and one of its members
+            const callback = jest.fn();
+            onyxSubscriptionManager.subscribe([ONYXKEYS.TEST_KEY, COLLECTION, MEMBER_1], callback);
+
+            // When a batch writes the single key, the member and another member of the collection
+            onyxSubscriptionManager.batch(() => {
+                cache.set(ONYXKEYS.TEST_KEY, 'written');
+                onyxSubscriptionManager.notifyKey(ONYXKEYS.TEST_KEY);
+                cache.set(MEMBER_1, {id: 1});
+                onyxSubscriptionManager.notifyKey(MEMBER_1);
+                cache.set(MEMBER_2, {id: 2});
+                onyxSubscriptionManager.notifyCollection(COLLECTION, {[MEMBER_2]: {id: 2}});
+            });
+
+            // Then the subscriber re-reads its snapshot once, not once per written key
+            expect(callback).toHaveBeenCalledTimes(1);
         });
 
         it('should deliver only when the outermost batch returns', () => {

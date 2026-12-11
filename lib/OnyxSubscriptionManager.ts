@@ -264,13 +264,37 @@ class OnyxSubscriptionManager {
         this.heldKeys.clear();
         this.heldCollections.clear();
 
+        if (this.listenersByDep.size === 0) {
+            return;
+        }
+
+        // Every dep is dispatched together, so a subscriber to several written keys is signalled once per batch.
+        const deps: OnyxKey[] = [];
         for (const key of heldKeys) {
-            this.dispatchKey(key);
+            if (this.listenersByDep.has(key)) {
+                deps.push(key);
+            }
         }
         for (const [collectionKey, {members, previous}] of heldCollections) {
-            const partialCollection = Object.fromEntries([...members].map((memberKey) => [memberKey, cache.get(memberKey)]));
-            this.dispatchCollection(collectionKey, partialCollection, previous as OnyxCollection<KeyValueMapping[CollectionKeyBase]>);
+            if (this.listenersByDep.has(collectionKey)) {
+                deps.push(collectionKey);
+            }
+            for (const memberKey of members) {
+                if (!this.listenersByDep.has(memberKey)) {
+                    continue;
+                }
+                if (Object.prototype.hasOwnProperty.call(previous, memberKey) && cache.get(memberKey) === previous[memberKey]) {
+                    continue;
+                }
+                deps.push(memberKey);
+            }
         }
+
+        const [firstDep, ...otherDeps] = deps;
+        if (firstDep === undefined) {
+            return;
+        }
+        this.dispatch(firstDep, otherDeps.length > 0 ? otherDeps : undefined);
     }
 
     /**

@@ -442,7 +442,7 @@ describe('OnyxUtils', () => {
 
             // keyB subscriber never received the multiSet's value, which was already replaced when it was notified,
             // and its last received value matches the cache (no stale callback)
-            expect(callbackB.mock.calls.map(([value]) => value)).not.toContain('multiSetB');
+            expect(callbackB.mock.calls.map(([value]: [unknown]) => value)).not.toContain('multiSetB');
             expect(callbackB.mock.calls.at(-1)?.[0]).toBe('callbackB');
 
             connA.unsubscribe();
