@@ -24,6 +24,29 @@ function promisifyWriteTransaction(transaction: IDBTransaction): Promise<void> {
     });
 }
 
+function writeValue(store: IDBObjectStore, key: OnyxKey, value: unknown) {
+    if (value === null) {
+        store.delete(key);
+        return;
+    }
+
+    store.put(value, key);
+}
+
+function applyMergeChanges(baseValue: unknown, changes: unknown[]): unknown {
+    let value = baseValue;
+    for (const change of changes) {
+        value =
+            change === null
+                ? null
+                : utils.fastMerge((value ?? undefined) as Record<string, unknown>, change as Record<string, unknown>, {
+                      shouldRemoveNestedNulls: true,
+                      objectRemovalMode: 'replace',
+                  }).result;
+    }
+    return value;
+}
+
 const provider: StorageProvider<UseStore | undefined> = {
     // We don't want to initialize the store while the JS bundle loads as idb-keyval will try to use global.indexedDB
     // which might not be available in certain environments that load the bundle (e.g. electron main process).
@@ -88,16 +111,7 @@ const provider: StorageProvider<UseStore | undefined> = {
 
             return getValues.then((values) => {
                 for (const [index, [key, value]] of pairs.entries()) {
-                    if (value === null) {
-                        store.delete(key);
-                    } else {
-                        const newValue = utils.fastMerge(values[index] as Record<string, unknown>, value as Record<string, unknown>, {
-                            shouldRemoveNestedNulls: true,
-                            objectRemovalMode: 'replace',
-                        }).result;
-
-                        store.put(newValue, key);
-                    }
+                    writeValue(store, key, applyMergeChanges(values[index], [value]));
                 }
 
                 return promisifyWriteTransaction(store.transaction);
@@ -123,6 +137,48 @@ const provider: StorageProvider<UseStore | undefined> = {
             }
 
             return promisifyWriteTransaction(store.transaction);
+        });
+    },
+    batchWrite(operations) {
+        if (!provider.store) {
+            throw new Error('Store not initialized!');
+        }
+
+        return provider.store('readwrite', (store) => {
+            const writesByKey = new Map<OnyxKey, {hasStoredBase: boolean; baseValue: unknown; changes: unknown[]}>();
+            for (const operation of operations) {
+                if (operation.type === 'merge') {
+                    const write = writesByKey.get(operation.key);
+                    if (write) {
+                        write.changes.push(operation.change);
+                    } else {
+                        writesByKey.set(operation.key, {hasStoredBase: true, baseValue: undefined, changes: [operation.change]});
+                    }
+                } else {
+                    writesByKey.set(operation.key, {hasStoredBase: false, baseValue: operation.type === 'set' ? operation.value : null, changes: []});
+                }
+            }
+
+            const keysToRead: OnyxKey[] = [];
+            for (const [key, write] of writesByKey) {
+                if (write.hasStoredBase) {
+                    keysToRead.push(key);
+                } else {
+                    writeValue(store, key, applyMergeChanges(write.baseValue, write.changes));
+                }
+            }
+
+            if (keysToRead.length === 0) {
+                return promisifyWriteTransaction(store.transaction);
+            }
+
+            return Promise.all(keysToRead.map((key) => IDB.promisifyRequest<OnyxValue<OnyxKey>>(store.get(key)))).then((values) => {
+                for (const [index, key] of keysToRead.entries()) {
+                    writeValue(store, key, applyMergeChanges(values[index], writesByKey.get(key)?.changes ?? []));
+                }
+
+                return promisifyWriteTransaction(store.transaction);
+            });
         });
     },
     clear() {

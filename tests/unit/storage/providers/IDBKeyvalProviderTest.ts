@@ -224,6 +224,43 @@ describe('IDBKeyValProvider', () => {
         });
     });
 
+    describe('batchWrite', () => {
+        it('should apply sets, merges and removals of many keys in one transaction', async () => {
+            // Given stored values for the keys that will be merged and removed
+            await IDBKeyValProvider.multiSet([
+                ['merged', {a: 1, nested: {keep: true, drop: true}}],
+                ['mergedTwice', {count: 0}],
+                ['removed', 'value'],
+            ]);
+            const transactionSpy = jest.spyOn(IDBDatabase.prototype, 'transaction');
+
+            // When one batch sets, merges and removes several keys
+            await IDBKeyValProvider.batchWrite([
+                {type: 'set', key: 'created', value: {a: 1}},
+                {type: 'merge', key: 'created', change: {b: 2}},
+                {type: 'merge', key: 'merged', change: {b: 2, nested: {drop: null}}},
+                {type: 'merge', key: 'mergedTwice', change: {count: 1, first: true}},
+                {type: 'merge', key: 'mergedTwice', change: {count: 2}},
+                {type: 'merge', key: 'inserted', change: {fresh: true}},
+                {type: 'remove', key: 'removed'},
+                {type: 'remove', key: 'recreated'},
+                {type: 'merge', key: 'recreated', change: {again: true}},
+            ]);
+
+            // Then every key holds the value that the same operations give when they run one by one
+            expect(await IDBKeyValProvider.getItem('created')).toEqual({a: 1, b: 2});
+            expect(await IDBKeyValProvider.getItem('merged')).toEqual({a: 1, b: 2, nested: {keep: true}});
+            expect(await IDBKeyValProvider.getItem('mergedTwice')).toEqual({count: 2, first: true});
+            expect(await IDBKeyValProvider.getItem('inserted')).toEqual({fresh: true});
+            expect(await IDBKeyValProvider.getItem('removed')).toBeNull();
+            expect(await IDBKeyValProvider.getItem('recreated')).toEqual({again: true});
+
+            // And the whole batch used a single IndexedDB transaction
+            expect(transactionSpy.mock.calls.filter(([, txMode]) => txMode === 'readwrite')).toHaveLength(1);
+            transactionSpy.mockRestore();
+        });
+    });
+
     describe('write-error normalization (aborted transactions)', () => {
         // A write transaction aborted by something other than its own request (connection close,
         // versionchange, a sibling transaction) leaves `transaction.error === null`, which idb-keyval

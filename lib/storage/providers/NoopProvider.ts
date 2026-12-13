@@ -70,6 +70,10 @@ const provider: StorageProvider<unknown> = {
         return Promise.resolve();
     },
 
+    batchWrite() {
+        return Promise.resolve();
+    },
+
     /**
      * Remove given key and it's value from memory
      */

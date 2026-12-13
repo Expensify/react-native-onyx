@@ -114,7 +114,7 @@ describe('storage/tryOrDegradePerformance', () => {
         const targetError = Object.assign(new Error('IndexedDB heal budget exhausted: Internal error.', {cause: new DOMException('Internal error.', 'UnknownError')}), {
             name: 'IDBHealExhaustedError',
         });
-        storage.getStorageProvider().setItem = jest.fn().mockReturnValue(Promise.reject(targetError));
+        storage.getStorageProvider().setItem = jest.fn().mockImplementation(() => Promise.reject(targetError));
 
         await expect(storage.setItem('key', {test: 'data'})).rejects.toBe(targetError);
 

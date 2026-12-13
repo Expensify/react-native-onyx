@@ -26,6 +26,7 @@ const StorageMock = {
     multiSet: jest.fn(MemoryOnlyProvider.multiSet),
     mergeItem: jest.fn(MemoryOnlyProvider.mergeItem),
     multiMerge: jest.fn(MemoryOnlyProvider.multiMerge),
+    batchWrite: jest.fn(MemoryOnlyProvider.batchWrite),
     removeItem: jest.fn(MemoryOnlyProvider.removeItem),
     removeItems: jest.fn(MemoryOnlyProvider.removeItems),
     clear: jest.fn(MemoryOnlyProvider.clear),
