@@ -5,6 +5,14 @@
 ## Functions
 
 <dl>
+<dt><a href="#applyPairsFromOtherInstance">applyPairsFromOtherInstance()</a></dt>
+<dd><p>Applies values that another tab changed. They are grouped so each affected collection is notified once
+(mirroring the local mergeCollection batching) instead of re-delivering the whole collection per member.</p>
+</dd>
+<dt><a href="#applyRamOnlyMessage">applyRamOnlyMessage()</a></dt>
+<dd><p>Applies a RAM-only change from another tab. Keys excluded from sync stay tab-local, but a clear resets
+them too so a sign-out in one tab leaves nothing from the old session in the others.</p>
+</dd>
 <dt><a href="#init">init()</a></dt>
 <dd><p>Initialize the store with actions and listening for storage events</p>
 </dd>
@@ -75,6 +83,20 @@ whole collection, pass the collection key rather than listing its members.</p>
 </dd>
 </dl>
 
+<a name="applyPairsFromOtherInstance"></a>
+
+## applyPairsFromOtherInstance()
+Applies values that another tab changed. They are grouped so each affected collection is notified once
+(mirroring the local mergeCollection batching) instead of re-delivering the whole collection per member.
+
+**Kind**: global function  
+<a name="applyRamOnlyMessage"></a>
+
+## applyRamOnlyMessage()
+Applies a RAM-only change from another tab. Keys excluded from sync stay tab-local, but a clear resets
+them too so a sign-out in one tab leaves nothing from the old session in the others.
+
+**Kind**: global function  
 <a name="init"></a>
 
 ## init()
