@@ -152,7 +152,7 @@ function useOnyxState<TReturnValue>(selector: UseOnyxStateSelector<TReturnValue>
         const cancelHydrationNotification = OnyxUtils.scheduleHydrationNotification(handleStoreChange);
 
         return () => {
-            cancelHydrationNotification?.();
+            cancelHydrationNotification();
             subscription?.unsubscribe();
             subscription = null;
         };

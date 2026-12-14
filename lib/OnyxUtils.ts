@@ -141,9 +141,9 @@ function getDeferredInitTask(): DeferredTask {
 }
 
 /** Signals a subscriber once after pending hydration, which fills the cache without notifying subscribers. */
-function scheduleHydrationNotification(notify: () => void): (() => void) | undefined {
+function scheduleHydrationNotification(notify: () => void): () => void {
     if (deferredInitTask.isResolved) {
-        return undefined;
+        return () => {};
     }
 
     let isActive = true;
