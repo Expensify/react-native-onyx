@@ -417,6 +417,22 @@ Onyx.init({
 
 > Note: RAM-only keys still consume memory and will remain in cache until explicitly cleared or until Onyx.clear() is called. Use them judiciously for truly ephemeral data.
 
+#### RAM-only keys across browser tabs
+
+On web, when `shouldSyncMultipleInstances` is enabled, a change to a RAM-only key is sent to the other open tabs over a `BroadcastChannel`. The value is never written to storage. A tab applies the change only after the persisted writes made before it, so subscribers do not see a new RAM-only value next to older persisted data. A tab opened later does not receive earlier values.
+
+To keep a key's value in the tab that wrote it, pass it in `ramOnlyKeysExcludedFromSync`. Collection keys exclude every member.
+
+```javascript
+Onyx.init({
+    keys: ONYXKEYS,
+    ramOnlyKeys: [ONYXKEYS.RAM_ONLY_KEY_1, ONYXKEYS.IS_LOADING_SOMETHING],
+    ramOnlyKeysExcludedFromSync: [ONYXKEYS.IS_LOADING_SOMETHING],
+});
+```
+
+`Onyx.clear()` in one tab resets the RAM-only keys of every tab, excluded keys included, apart from the keys passed in `keysToPreserve`.
+
 ### Usage
 
 The extension interface is pretty simple, on the left sidebar you can see all the updates made to the local storage, in ascending order, and on the right pane you can see the whole the current state, payload of an action and the diff between the previous state and the current state after the action was triggered.

@@ -88,6 +88,19 @@ function getPendingWritesForKey(key: OnyxKey): Array<Promise<unknown>> {
 }
 
 /**
+ * Every write in flight right now, for any key.
+ */
+function getAllPendingWrites(): Array<Promise<unknown>> {
+    const promises = new Set<Promise<unknown>>(pendingGlobalWrites);
+    for (const pendingWritesForKey of pendingWritesByKey.values()) {
+        for (const pendingWrite of pendingWritesForKey) {
+            promises.add(pendingWrite);
+        }
+    }
+    return [...promises];
+}
+
+/**
  * Defer a subscriber's initial notification until the writes relevant to `key` that are in flight this
  * tick have applied, so it reads post-write cache and dedups against their notifications. The wait is
  * scoped to `key` and snapshotted after one microtask, so an unrelated or slow write elsewhere cannot
@@ -118,6 +131,7 @@ export default {
     trackPendingGlobalWrite,
     addWriteListener,
     getPendingWritesForKey,
+    getAllPendingWrites,
     scheduleInitialSubscriberNotification,
     clearPendingWrites,
 };

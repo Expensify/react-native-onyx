@@ -378,6 +378,13 @@ type InitOptions = {
     ramOnlyKeys?: OnyxKey[];
 
     /**
+     * RAM-only keys (individual or collection) whose values stay in the tab that wrote them.
+     * Every other RAM-only key is sent to other tabs when `shouldSyncMultipleInstances` is enabled.
+     * `Onyx.clear` in another tab still resets them.
+     */
+    ramOnlyKeysExcludedFromSync?: OnyxKey[];
+
+    /**
      * A list of field names that should always be merged into snapshot entries even if those fields are
      * missing in the snapshot. Snapshots are saved "views" of a key's data used to populate read-only
      * or cached lists, and by default Onyx only merges fields that already exist in that saved view.
