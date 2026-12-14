@@ -7,7 +7,7 @@ import type {OnyxKey, OnyxValue} from './types';
 
 let isEnabled = false;
 let keysExcludedFromSync = new Set<OnyxKey>();
-let isSendingPaused = false;
+let keysNotToSend: Set<OnyxKey> | null = null;
 
 let queuedKeys = new Set<OnyxKey>();
 let writesToWaitFor = new Set<Promise<unknown>>();
@@ -40,7 +40,8 @@ function sendAfterPendingWrites(pendingWrites: Iterable<Promise<unknown>>, messa
 
 function flushQueuedKeys(): void {
     const pairs = [...queuedKeys].map((key): [OnyxKey, OnyxValue<OnyxKey>] => [key, cache.get(key) ?? null]);
-    const pendingWrites = writesToWaitFor;
+    // A write notifies its subscribers before it is registered as pending, so the write that queued these keys is only visible now.
+    const pendingWrites = new Set([...writesToWaitFor, ...PendingWrites.getAllPendingWrites()]);
     queuedKeys = new Set();
     writesToWaitFor = new Set();
     sendAfterPendingWrites(pendingWrites, () => ({type: 'set', pairs}));
@@ -51,11 +52,12 @@ function flushQueuedKeys(): void {
  * to other tabs, batched per microtask.
  */
 function queueChangedKeys(keys: OnyxKey[]): void {
-    if (!isEnabled || isSendingPaused) {
+    if (!isEnabled) {
         return;
     }
 
-    const keysToSync = keys.filter(shouldSyncKey);
+    // Only the first notification of a key is the one being applied. A later one is a write made by a subscriber, which other tabs need.
+    const keysToSync = keys.filter((key) => shouldSyncKey(key) && !keysNotToSend?.delete(key));
     if (keysToSync.length === 0) {
         return;
     }
@@ -79,15 +81,22 @@ function sendClear(keysToPreserve: OnyxKey[]): void {
 }
 
 /**
- * Runs `callback` without sending the RAM-only keys it notifies, e.g. while applying another tab's message.
+ * Sends the current value of `keys` to other tabs, e.g. after a clear message that reset them there.
  */
-function withoutSending(callback: () => void): void {
-    const wasPaused = isSendingPaused;
-    isSendingPaused = true;
+function sendKeys(keys: OnyxKey[]): void {
+    queueChangedKeys(keys);
+}
+
+/**
+ * Runs `callback` without sending its notifications of `keys`, e.g. while applying another tab's message.
+ */
+function withoutSending(keys: OnyxKey[], callback: () => void): void {
+    const previousKeysNotToSend = keysNotToSend;
+    keysNotToSend = new Set(keys);
     try {
         callback();
     } finally {
-        isSendingPaused = wasPaused;
+        keysNotToSend = previousKeysNotToSend;
     }
 }
 
@@ -95,7 +104,7 @@ function reset(): void {
     queuedKeys = new Set();
     writesToWaitFor = new Set();
     sendQueue = Promise.resolve();
-    isSendingPaused = false;
+    keysNotToSend = null;
 }
 
 export default {
@@ -104,6 +113,7 @@ export default {
     shouldSyncKey,
     queueChangedKeys,
     sendClear,
+    sendKeys,
     withoutSending,
     reset,
 };

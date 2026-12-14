@@ -234,6 +234,28 @@ describe('InstanceSync (web)', () => {
             expect(onStorageKeysChanged.mock.invocationCallOrder[0]).toBeLessThan(onRamOnlyMessage.mock.invocationCallOrder[0]);
         });
 
+        it('keeps a message behind a persisted read that takes longer than the lost-marker timeout', async () => {
+            // Given a message and its marker that both arrived, with the persisted key raised before the marker still being read
+            InstanceSync.sendRamOnlyMessage(message);
+            const {id} = channel.postMessage.mock.calls[0][0];
+            const marker = getSyncPayloads(setItemSpy)[0];
+            channel.onmessage?.({data: {id, message}});
+            storageEventHandler({key: SYNC_ONYX, newValue: 'persistedKey'});
+            storageEventHandler({key: SYNC_ONYX, newValue: marker});
+
+            // When the read outlasts the timeout that covers a lost marker
+            await new Promise((resolve) => {
+                setTimeout(resolve, 1100);
+            });
+
+            // Then the message still waits, because its marker was not lost, only queued behind the read
+            expect(onRamOnlyMessage).not.toHaveBeenCalled();
+
+            resolveRead();
+            await waitForPromisesToResolve();
+            expect(onStorageKeysChanged.mock.invocationCallOrder[0]).toBeLessThan(onRamOnlyMessage.mock.invocationCallOrder[0]);
+        });
+
         it('applies a message whose marker arrived first as soon as the message arrives', async () => {
             // Given a marker that reached this tab before its message
             InstanceSync.sendRamOnlyMessage(message);

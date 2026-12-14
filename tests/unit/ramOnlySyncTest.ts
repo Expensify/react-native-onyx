@@ -1,5 +1,5 @@
 import Onyx from '../../lib';
-import {clearOnyxUtilsInternals} from '../../lib/OnyxUtils';
+import {clearOnyxUtilsInternals, resetDeferredInitTask} from '../../lib/OnyxUtils';
 import Storage from '../../lib/storage';
 import type {OnRamOnlyMessage} from '../../lib/storage/providers/types';
 import waitForPromisesToResolve from '../utils/waitForPromisesToResolve';
@@ -7,6 +7,7 @@ import waitForPromisesToResolve from '../utils/waitForPromisesToResolve';
 const ONYX_KEYS = {
     PERSISTED_KEY: 'persistedKey',
     RAM_ONLY_KEY: 'ramOnlyKey',
+    OTHER_RAM_ONLY_KEY: 'otherRamOnlyKey',
     RAM_ONLY_WITH_DEFAULT: 'ramOnlyWithDefault',
     TAB_LOCAL_KEY: 'tabLocalKey',
     COLLECTION: {
@@ -16,6 +17,21 @@ const ONYX_KEYS = {
 };
 
 const sendRamOnlyMessage = jest.mocked(Storage.sendRamOnlyMessage);
+
+const INIT_OPTIONS = {
+    keys: ONYX_KEYS,
+    initialKeyStates: {[ONYX_KEYS.RAM_ONLY_WITH_DEFAULT]: false},
+    ramOnlyKeys: [
+        ONYX_KEYS.RAM_ONLY_KEY,
+        ONYX_KEYS.OTHER_RAM_ONLY_KEY,
+        ONYX_KEYS.RAM_ONLY_WITH_DEFAULT,
+        ONYX_KEYS.TAB_LOCAL_KEY,
+        ONYX_KEYS.COLLECTION.RAM_ONLY,
+        ONYX_KEYS.COLLECTION.TAB_LOCAL,
+    ],
+    ramOnlyKeysExcludedFromSync: [ONYX_KEYS.TAB_LOCAL_KEY, ONYX_KEYS.COLLECTION.TAB_LOCAL],
+    shouldSyncMultipleInstances: true,
+};
 
 function getReceiver(): OnRamOnlyMessage {
     const onRamOnlyMessage = jest.mocked(Storage).keepInstancesSync?.mock.calls.at(-1)?.[1];
@@ -27,13 +43,7 @@ function getReceiver(): OnRamOnlyMessage {
 
 describe('RAM-only keys sync across tabs', () => {
     beforeEach(async () => {
-        Onyx.init({
-            keys: ONYX_KEYS,
-            initialKeyStates: {[ONYX_KEYS.RAM_ONLY_WITH_DEFAULT]: false},
-            ramOnlyKeys: [ONYX_KEYS.RAM_ONLY_KEY, ONYX_KEYS.RAM_ONLY_WITH_DEFAULT, ONYX_KEYS.TAB_LOCAL_KEY, ONYX_KEYS.COLLECTION.RAM_ONLY, ONYX_KEYS.COLLECTION.TAB_LOCAL],
-            ramOnlyKeysExcludedFromSync: [ONYX_KEYS.TAB_LOCAL_KEY, ONYX_KEYS.COLLECTION.TAB_LOCAL],
-            shouldSyncMultipleInstances: true,
-        });
+        Onyx.init(INIT_OPTIONS);
         await waitForPromisesToResolve();
         sendRamOnlyMessage.mockClear();
     });
@@ -149,5 +159,95 @@ describe('RAM-only keys sync across tabs', () => {
         expect(await Onyx.get(ONYX_KEYS.TAB_LOCAL_KEY)).toBeFalsy();
         expect(await Onyx.get(`${ONYX_KEYS.COLLECTION.RAM_ONLY}1`)).toBeFalsy();
         expect(sendRamOnlyMessage).not.toHaveBeenCalled();
+    });
+
+    it('holds a RAM-only change until the persisted keys written in the same call are stored', async () => {
+        // Given storage that is still writing
+        let finishStorageWrite: () => void = () => undefined;
+        jest.mocked(Storage.multiSet).mockImplementationOnce(
+            () =>
+                new Promise<void>((resolve) => {
+                    finishStorageWrite = resolve;
+                }),
+        );
+
+        // When one call writes a persisted key and a RAM-only key
+        Onyx.multiSet({[ONYX_KEYS.PERSISTED_KEY]: 'completed', [ONYX_KEYS.RAM_ONLY_KEY]: true});
+        await waitForPromisesToResolve();
+
+        // Then the change is held, because the write notifies its subscribers before it counts as in flight
+        expect(sendRamOnlyMessage).not.toHaveBeenCalled();
+
+        finishStorageWrite();
+        await waitForPromisesToResolve();
+        expect(sendRamOnlyMessage).toHaveBeenCalledWith({type: 'set', pairs: [[ONYX_KEYS.RAM_ONLY_KEY, true]]});
+    });
+
+    it('sends a value written during a clear again after the clear message', async () => {
+        // Given a clear that is still removing keys from storage
+        await Onyx.set(ONYX_KEYS.RAM_ONLY_KEY, 'old');
+        await waitForPromisesToResolve();
+        sendRamOnlyMessage.mockClear();
+        let finishRemoval: () => void = () => undefined;
+        jest.mocked(Storage.removeItems).mockImplementationOnce(
+            () =>
+                new Promise<void>((resolve) => {
+                    finishRemoval = resolve;
+                }),
+        );
+        const clearPromise = Onyx.clear();
+        await waitForPromisesToResolve();
+
+        // When a RAM-only key is written before the clear finishes, e.g. by a sign-in that overlaps a sign-out
+        Onyx.set(ONYX_KEYS.RAM_ONLY_KEY, 'new');
+        await waitForPromisesToResolve();
+        finishRemoval();
+        await clearPromise;
+        await waitForPromisesToResolve();
+
+        // Then the value is the last thing other tabs get, since the clear message resets it there while this tab keeps it
+        expect(await Onyx.get(ONYX_KEYS.RAM_ONLY_KEY)).toBe('new');
+        const messages = sendRamOnlyMessage.mock.calls.map(([message]) => message);
+        expect(messages.at(-1)).toEqual({type: 'set', pairs: [[ONYX_KEYS.RAM_ONLY_KEY, 'new']]});
+        expect(messages.findIndex((message) => message.type === 'clear')).toBeLessThan(messages.length - 1);
+    });
+
+    it('sends a write that a subscriber makes while a change from another tab is applied', async () => {
+        // Given a subscriber that writes another RAM-only key when its key changes
+        const connection = Onyx.connect({
+            key: ONYX_KEYS.RAM_ONLY_KEY,
+            callback: (value: unknown) => {
+                if (value !== 'fromOtherTab') {
+                    return;
+                }
+                Onyx.set(ONYX_KEYS.OTHER_RAM_ONLY_KEY, 'reaction');
+            },
+        });
+        await waitForPromisesToResolve();
+        sendRamOnlyMessage.mockClear();
+
+        // When another tab changes the key
+        getReceiver()({type: 'set', pairs: [[ONYX_KEYS.RAM_ONLY_KEY, 'fromOtherTab']]});
+        await waitForPromisesToResolve();
+
+        // Then the subscriber's own write reaches other tabs, and the change that came from them is still not echoed
+        expect(sendRamOnlyMessage).toHaveBeenCalledTimes(1);
+        expect(sendRamOnlyMessage).toHaveBeenCalledWith({type: 'set', pairs: [[ONYX_KEYS.OTHER_RAM_ONLY_KEY, 'reaction']]});
+        connection.unsubscribe();
+    });
+
+    it('applies a change that arrives while Onyx is still initializing after the default key states', async () => {
+        // Given a tab that has just started initializing
+        await Onyx.clear();
+        clearOnyxUtilsInternals();
+        resetDeferredInitTask();
+        Onyx.init(INIT_OPTIONS);
+
+        // When another tab changes a RAM-only key that has a default
+        getReceiver()({type: 'set', pairs: [[ONYX_KEYS.RAM_ONLY_WITH_DEFAULT, true]]});
+        await waitForPromisesToResolve();
+
+        // Then the change is kept, because the default would otherwise overwrite it and no tab sends it again
+        expect(await Onyx.get(ONYX_KEYS.RAM_ONLY_WITH_DEFAULT)).toBe(true);
     });
 });

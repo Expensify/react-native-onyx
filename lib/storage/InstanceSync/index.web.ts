@@ -141,6 +141,8 @@ const InstanceSync = {
         const receivedMessages = new Map<string, RamOnlyMessage>();
         const markersInOrder: string[] = [];
         const appliedWithoutMarker = new Set<string>();
+        // Markers whose storage event arrived but which still wait behind earlier reads.
+        const markersBehindReads = new Set<string>();
         let headMarkerTimeout: ReturnType<typeof setTimeout> | null = null;
 
         // Applies messages in the order their markers came through the storage events.
@@ -180,7 +182,7 @@ const InstanceSync = {
 
                 // A lost marker would hold the message forever, so apply it late rather than never.
                 setTimeout(() => {
-                    if (!receivedMessages.has(id) || markersInOrder.includes(id)) {
+                    if (!receivedMessages.has(id) || markersInOrder.includes(id) || markersBehindReads.has(id)) {
                         return;
                     }
                     receivedMessages.delete(id);
@@ -222,7 +224,9 @@ const InstanceSync = {
                 const keys: StorageKeyList = [];
                 for (const key of batch) {
                     if (isRamOnlyMarker(key)) {
-                        markers.push(key.slice(RAM_ONLY_MARKER_PREFIX.length));
+                        const marker = key.slice(RAM_ONLY_MARKER_PREFIX.length);
+                        markers.push(marker);
+                        markersBehindReads.add(marker);
                     } else {
                         keys.push(key);
                     }
@@ -242,6 +246,9 @@ const InstanceSync = {
                     .then(() => {
                         if (markers.length === 0) {
                             return;
+                        }
+                        for (const marker of markers) {
+                            markersBehindReads.delete(marker);
                         }
                         markersInOrder.push(...markers);
                         applyReadyMessages();

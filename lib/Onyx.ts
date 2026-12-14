@@ -92,7 +92,11 @@ function applyPairsFromOtherInstance(pairs: StorageKeyValuePair[]): void {
  */
 function applyRamOnlyMessage(message: RamOnlyMessage): void {
     if (message.type === 'set') {
-        applyPairsFromOtherInstance(message.pairs.filter(([key]) => RamOnlySync.shouldSyncKey(key)));
+        const pairsToApply = message.pairs.filter(([key]) => RamOnlySync.shouldSyncKey(key));
+        RamOnlySync.withoutSending(
+            pairsToApply.map(([key]) => key),
+            () => applyPairsFromOtherInstance(pairsToApply),
+        );
         return;
     }
 
@@ -107,7 +111,10 @@ function applyRamOnlyMessage(message: RamOnlyMessage): void {
             pairs.push([key, defaultValue]);
         }
     }
-    applyPairsFromOtherInstance(pairs);
+    RamOnlySync.withoutSending(
+        pairs.map(([key]) => key),
+        () => applyPairsFromOtherInstance(pairs),
+    );
 }
 
 /** Initialize the store with actions and listening for storage events */
@@ -140,7 +147,13 @@ function init({
                 // from before the key was migrated to RAM-only.
                 applyPairsFromOtherInstance(pairs.filter(([key]) => !OnyxKeys.isRamOnlyKey(key)));
             },
-            (message) => RamOnlySync.withoutSending(() => applyRamOnlyMessage(message)),
+            // A message applied during init would be overwritten by the default key states, and nothing sends it again.
+            (message) => {
+                OnyxUtils.afterInit(() => {
+                    applyRamOnlyMessage(message);
+                    return Promise.resolve();
+                });
+            },
         );
     }
 
@@ -559,9 +572,13 @@ function clear(keysToPreserve: OnyxKey[] = []): Promise<void> {
                             // Other tabs reset their own RAM-only keys from one message instead of per key.
                             RamOnlySync.sendClear(keysToPreserve);
 
+                            // A value written during the clear was sent before the clear message, which resets it in other tabs.
+                            RamOnlySync.sendKeys([...keysWrittenDuringClear]);
+
                             // Notify the subscribers for each key/value group so they can receive the new values.
                             // Keys written during the clear are skipped, their subscribers already have the newer value.
-                            RamOnlySync.withoutSending(() => {
+                            const resetKeys = [...Object.keys(keyValuesToResetIndividually), ...Object.values(keyValuesToResetAsCollection).flatMap((value) => Object.keys(value.newValues))];
+                            RamOnlySync.withoutSending(resetKeys, () => {
                                 for (const [key, value] of Object.entries(keyValuesToResetIndividually)) {
                                     if (wasWrittenDuringClear(key)) {
                                         continue;
