@@ -167,7 +167,7 @@ class OnyxSubscriptionManager {
         }
 
         // Copy first: a `Set` would also visit listeners subscribed during this loop.
-        for (const listener of [...listeners]) {
+        for (const listener of Array.from(listeners)) {
             if (fired?.has(listener)) {
                 continue;
             }

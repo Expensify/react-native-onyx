@@ -256,7 +256,7 @@ function updateMaxErrors(options, data, filename, ruleToErrorCount) {
         }
     }
 
-    for (const [ruleID, maxErrorCount] of [...maxErrors]) {
+    for (const [ruleID, maxErrorCount] of maxErrors) {
         if (maxErrorCount !== 0 && ruleToErrorCount.has(ruleID)) {
             continue;
         }
@@ -351,7 +351,7 @@ function applySeatbelt(messages, options, lintedFilenames) {
     }
 
     let pruned = 0;
-    for (const relativeFilename of [...data.keys()]) {
+    for (const relativeFilename of data.keys()) {
         if (fs.existsSync(toAbsolutePath(options.seatbeltFile, relativeFilename))) {
             continue;
         }
