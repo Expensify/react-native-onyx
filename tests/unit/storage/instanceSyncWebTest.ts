@@ -276,10 +276,22 @@ describe('InstanceSync (web)', () => {
 
                 // When the marker arrives after all
                 storageEventHandler({key: SYNC_ONYX, newValue: marker});
-                await jest.runAllTimersAsync();
+                await jest.advanceTimersByTimeAsync(0);
 
                 // Then the message is not applied a second time
                 expect(onRamOnlyMessage).toHaveBeenCalledTimes(1);
+
+                // When the next message and its marker arrive
+                const nextMessage: RamOnlyMessage = {type: 'set', pairs: [['ramOnlyKey', {secret: 'next'}]]};
+                InstanceSync.sendRamOnlyMessage(nextMessage);
+                const {id: nextID} = channel.postMessage.mock.calls[1][0];
+                channel.onmessage?.({data: {id: nextID, message: nextMessage}});
+                storageEventHandler({key: SYNC_ONYX, newValue: getSyncPayloads(setItemSpy)[1]});
+                await jest.advanceTimersByTimeAsync(0);
+
+                // Then it is applied right away, because the late marker is known to be handled and does not hold the queue for the timeout
+                expect(onRamOnlyMessage).toHaveBeenCalledTimes(2);
+                expect(onRamOnlyMessage).toHaveBeenLastCalledWith(nextMessage);
             } finally {
                 jest.useRealTimers();
             }
