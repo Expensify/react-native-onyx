@@ -34,15 +34,6 @@ function isOnyxInitialised(): boolean {
 }
 
 /**
- * `Onyx.init` hydrates the cache without notifying subscribers, so hooks that mounted before it finished need
- * this to re-render. It also covers keys whose value stays the same, so their status can switch to `loaded`.
- */
-function subscribeToInit(onStoreChange: () => void): () => void {
-    const cancelHydrationNotification = OnyxUtils.scheduleHydrationNotification(onStoreChange);
-    return () => cancelHydrationNotification?.();
-}
-
-/**
  * Subscribes a component to an Onyx key, re-rendering when the value changes (for a collection key,
  * when any member changes; the value is the frozen collection object). Returns `[value, {status}]`,
  * `status` `loading` until `Onyx.init` has hydrated the cache.
@@ -60,7 +51,9 @@ function useOnyx<TKey extends OnyxKey, TReturnValue = OnyxValue<TKey>>(key: TKey
 
     const value = useSyncExternalStoreWithSelector<OnyxValue<TKey> | undefined, TReturnValue | undefined>(subscribe, getSnapshot, undefined, select, isEqual);
 
-    const isInitialised = useSyncExternalStore(subscribeToInit, isOnyxInitialised);
+    // `Onyx.init` hydrates the cache without notifying subscribers, so hooks that mounted before it finished need
+    // this to re-render. It also covers keys whose value stays the same, so their status can switch to `loaded`.
+    const isInitialised = useSyncExternalStore(OnyxUtils.scheduleHydrationNotification, isOnyxInitialised);
 
     // Until init has hydrated the cache, the key's value isn't known yet.
     const result = isInitialised ? (value as NonNullable<TReturnValue> | undefined) : undefined;
