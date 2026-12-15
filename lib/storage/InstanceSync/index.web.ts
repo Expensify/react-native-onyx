@@ -188,6 +188,9 @@ const InstanceSync = {
                     receivedMessages.delete(id);
                     appliedWithoutMarker.add(id);
                     onRamOnlyMessage(message);
+
+                    // A marker that never arrives would otherwise leave its id here for the life of the tab.
+                    setTimeout(() => appliedWithoutMarker.delete(id), RAM_ONLY_MESSAGE_TIMEOUT_MS);
                 }, RAM_ONLY_MESSAGE_TIMEOUT_MS);
             };
         }

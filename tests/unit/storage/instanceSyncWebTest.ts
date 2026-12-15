@@ -256,6 +256,35 @@ describe('InstanceSync (web)', () => {
             expect(onStorageKeysChanged.mock.invocationCallOrder[0]).toBeLessThan(onRamOnlyMessage.mock.invocationCallOrder[0]);
         });
 
+        it('applies a message whose marker was lost after the timeout, and only once if the marker arrives late', async () => {
+            jest.useFakeTimers();
+            try {
+                // Given a message that arrived without its marker
+                InstanceSync.sendRamOnlyMessage(message);
+                const {id} = channel.postMessage.mock.calls[0][0];
+                const marker = getSyncPayloads(setItemSpy)[0];
+                channel.onmessage?.({data: {id, message}});
+
+                // When the marker is still missing just before the timeout, the message is held, because the marker may only be late
+                jest.advanceTimersByTime(999);
+                expect(onRamOnlyMessage).not.toHaveBeenCalled();
+
+                // Then it is applied once the timeout passes, because a lost marker must not hold the value forever
+                jest.advanceTimersByTime(1);
+                expect(onRamOnlyMessage).toHaveBeenCalledTimes(1);
+                expect(onRamOnlyMessage).toHaveBeenCalledWith(message);
+
+                // When the marker arrives after all
+                storageEventHandler({key: SYNC_ONYX, newValue: marker});
+                await jest.runAllTimersAsync();
+
+                // Then the message is not applied a second time
+                expect(onRamOnlyMessage).toHaveBeenCalledTimes(1);
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
         it('applies a message whose marker arrived first as soon as the message arrives', async () => {
             // Given a marker that reached this tab before its message
             InstanceSync.sendRamOnlyMessage(message);

@@ -421,6 +421,8 @@ Onyx.init({
 
 On web, when `shouldSyncMultipleInstances` is enabled, a change to a RAM-only key is sent to the other open tabs over a `BroadcastChannel`. The value is never written to storage. A tab applies the change only after the persisted writes made before it, so subscribers do not see a new RAM-only value next to older persisted data. A tab opened later does not receive earlier values.
 
+Concurrent writes to the same key are not reconciled. A message carries the whole value of the key, so when two tabs write the same RAM-only key at nearly the same time, each tab can end up with the other's value. This includes `Onyx.merge()`, where each tab sends its own merged result. Keep a key out of sync if tabs can write it at the same time and must agree on the result.
+
 To keep a key's value in the tab that wrote it, pass it in `ramOnlyKeysExcludedFromSync`. Collection keys exclude every member.
 
 ```javascript
