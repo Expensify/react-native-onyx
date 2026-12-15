@@ -124,10 +124,7 @@
 "../../tests/unit/storage/tryOrDegradePerformanceTest.ts"	"typescript/no-unsafe-return"	1
 "../../tests/unit/storage/tryOrDegradePerformanceTest.ts"	"typescript/no-unsafe-type-assertion"	1
 "../../tests/unit/useOnyxTest.ts"	"typescript/no-unnecessary-type-assertion"	17
-"../../tests/unit/useOnyxTest.ts"	"typescript/no-unsafe-assignment"	2
-"../../tests/unit/useOnyxTest.ts"	"typescript/no-unsafe-call"	2
-"../../tests/unit/useOnyxTest.ts"	"typescript/no-unsafe-member-access"	2
-"../../tests/unit/useOnyxTest.ts"	"typescript/no-unsafe-type-assertion"	24
+"../../tests/unit/useOnyxTest.ts"	"typescript/no-unsafe-type-assertion"	22
 "../../tests/unit/useOnyxTest.ts"	"typescript/prefer-nullish-coalescing"	1
 "../../tests/unit/utilsTest.ts"	"typescript/no-restricted-types"	1
 "../../tests/unit/utilsTest.ts"	"typescript/no-unnecessary-type-assertion"	2
