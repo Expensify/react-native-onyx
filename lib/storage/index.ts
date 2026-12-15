@@ -5,7 +5,7 @@ import InstanceSync from './InstanceSync';
 import MemoryOnlyProvider from './providers/MemoryOnlyProvider';
 import {StorageErrorClass} from './errors';
 import type StorageProvider from './providers/types';
-import type {StorageKeyValuePair} from './providers/types';
+import type {RamOnlyMessage, StorageKeyValuePair} from './providers/types';
 
 let provider = PlatformStorage as StorageProvider<unknown>;
 
@@ -24,6 +24,7 @@ const initPromise = new Promise((resolve) => {
 type Storage = {
     getStorageProvider: () => StorageProvider<unknown>;
     degradeToMemoryOnly: (error: unknown) => void;
+    sendRamOnlyMessage: (message: RamOnlyMessage) => void;
 } & Omit<StorageProvider<unknown>, 'name' | 'store'>;
 
 /**
@@ -222,19 +223,34 @@ const storage: Storage = {
     getDatabaseSize: () => tryOrDegradePerformance(() => provider.getDatabaseSize()),
 
     /**
-     * @param onStorageKeysChanged - Storage synchronization mechanism keeping all opened tabs in sync (web only)
+     * Sends a RAM-only change to other tabs (web only).
      */
-    keepInstancesSync(onStorageKeysChanged) {
+    sendRamOnlyMessage(message) {
+        if (!shouldKeepInstancesSync) {
+            return;
+        }
+        InstanceSync.sendRamOnlyMessage(message);
+    },
+
+    /**
+     * @param onStorageKeysChanged - Storage synchronization mechanism keeping all opened tabs in sync (web only)
+     * @param onRamOnlyMessage - Receives RAM-only changes from other tabs (web only)
+     */
+    keepInstancesSync(onStorageKeysChanged, onRamOnlyMessage) {
         // If InstanceSync shouldn't be used, it means we're on a native platform and we don't need to keep instances in sync
         if (!InstanceSync.shouldBeUsed) return;
 
         shouldKeepInstancesSync = true;
-        InstanceSync.init((pairs: StorageKeyValuePair[]) => {
-            if (provider === MemoryOnlyProvider) {
-                return;
-            }
-            onStorageKeysChanged(pairs);
-        }, this);
+        InstanceSync.init(
+            (pairs: StorageKeyValuePair[]) => {
+                if (provider === MemoryOnlyProvider) {
+                    return;
+                }
+                onStorageKeysChanged(pairs);
+            },
+            this,
+            onRamOnlyMessage,
+        );
     },
 };
 

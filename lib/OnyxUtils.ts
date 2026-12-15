@@ -6,6 +6,7 @@ import type Onyx from './Onyx';
 import cache, {TASK} from './OnyxCache';
 import OnyxKeys from './OnyxKeys';
 import PendingWrites from './PendingWrites';
+import RamOnlySync from './RamOnlySync';
 import StorageCircuitBreaker from './StorageCircuitBreaker';
 import onyxSubscriptionManager from './OnyxSubscriptionManager';
 import Storage from './storage';
@@ -530,6 +531,7 @@ function getCachedCollection<TKey extends CollectionKeyBase>(collectionKey: TKey
  * that also performs LRU bookkeeping for eviction.
  */
 function notifyKey<TKey extends OnyxKey>(key: TKey, value: OnyxValue<TKey>): void {
+    RamOnlySync.queueChangedKeys([key]);
     if (value !== null && value !== undefined) {
         cache.addLastAccessedKey(key, OnyxKeys.isCollectionKey(key));
     } else {
@@ -549,6 +551,7 @@ function notifyCollection<TKey extends CollectionKeyBase>(
     partialPreviousCollection?: OnyxCollection<KeyValueMapping[TKey]>,
 ): void {
     const changedKeys = Object.keys(partialCollection ?? {});
+    RamOnlySync.queueChangedKeys(changedKeys);
     for (const memberKey of changedKeys) {
         const value = partialCollection?.[memberKey];
         if (value !== null && value !== undefined) {
@@ -1721,6 +1724,7 @@ function clearOnyxUtilsInternals() {
     mergeQueue = {};
     mergeQueuePromise = {};
     PendingWrites.clearPendingWrites();
+    RamOnlySync.reset();
 }
 
 const OnyxUtils = {

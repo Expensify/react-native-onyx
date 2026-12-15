@@ -33,6 +33,7 @@ const StorageMock = {
     getAll: jest.fn(MemoryOnlyProvider.getAll),
     getDatabaseSize: jest.fn(MemoryOnlyProvider.getDatabaseSize),
     keepInstancesSync: jest.fn(),
+    sendRamOnlyMessage: jest.fn(),
 
     getMockStore: jest.fn(() => mockStore),
     setMockStore: jest.fn((data) => setMockStore(data)),

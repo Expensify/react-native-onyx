@@ -15,6 +15,7 @@ const InstanceSync = {
     multiMerge: NOOP,
     multiSet: NOOP,
     mergeItem: NOOP,
+    sendRamOnlyMessage: NOOP,
     clear: <T extends () => void>(callback: T) => Promise.resolve(callback()),
 };
 

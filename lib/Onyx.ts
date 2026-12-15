@@ -1,6 +1,7 @@
 import * as Logger from './Logger';
 import cache, {TASK} from './OnyxCache';
 import Storage from './storage';
+import type {RamOnlyMessage, StorageKeyValuePair} from './storage/providers/types';
 import utils from './utils';
 import DevTools, {initDevTools} from './DevTools';
 import type {
@@ -29,9 +30,92 @@ import type {
 import OnyxUtils from './OnyxUtils';
 import OnyxKeys from './OnyxKeys';
 import PendingWrites from './PendingWrites';
+import RamOnlySync from './RamOnlySync';
 import logMessages from './logMessages';
 import onyxSubscriptionManager from './OnyxSubscriptionManager';
 import OnyxMerge from './OnyxMerge';
+
+/**
+ * Applies values that another tab changed. They are grouped so each affected collection is notified once
+ * (mirroring the local mergeCollection batching) instead of re-delivering the whole collection per member.
+ */
+function applyPairsFromOtherInstance(pairs: StorageKeyValuePair[]): void {
+    const individual: Array<[OnyxKey, OnyxEntry<KeyValueMapping[OnyxKey]>]> = [];
+    const collectionBatches = new Map<string, {partial: NonUndefined<OnyxCollection<KeyValueMapping[OnyxKey]>>; previous: NonUndefined<OnyxCollection<KeyValueMapping[OnyxKey]>>}>();
+
+    for (const [key, valueFromStorage] of pairs) {
+        const value = utils.needsNormalization(valueFromStorage) ? utils.removeNestedNullValues(valueFromStorage) : valueFromStorage;
+
+        const collectionKey = OnyxKeys.getCollectionKey(key);
+        const isCollectionMember = !!collectionKey && OnyxKeys.isCollectionMemberKey(collectionKey, key);
+
+        // Capture the previous cached value before cache.set() so notifyCollection() can diff old vs new per member.
+        const previousValue = isCollectionMember ? cache.get(key) : undefined;
+        // The key stays indexed because this answer can predate a write of ours still on its way to storage, and only indexed keys get deleted by Onyx.clear and collection sweeps.
+        cache.set(key, value);
+        if (value === null || value === undefined) {
+            cache.addRemovedInOtherInstanceKey(key);
+        }
+
+        if (isCollectionMember && collectionKey) {
+            let batch = collectionBatches.get(collectionKey);
+            if (!batch) {
+                batch = {partial: {}, previous: {}};
+                collectionBatches.set(collectionKey, batch);
+            }
+            batch.partial[key] = value;
+
+            // Keep the earliest previous value in case the same member appears twice in one batch.
+            if (!(key in batch.previous)) {
+                batch.previous[key] = previousValue;
+            }
+        } else {
+            individual.push([key, value]);
+        }
+    }
+
+    // Non-collection keys: notify individually, matching notifyKey() semantics for exact keys.
+    for (const [key, value] of individual) {
+        OnyxUtils.notifyKey(key, value);
+    }
+
+    // One notifyCollection() per collection notifies the collection-root subscriber once and lets
+    // notifyCollection() decide which individual member subscribers actually changed.
+    for (const [collectionKey, {partial, previous}] of collectionBatches) {
+        OnyxUtils.notifyCollection(collectionKey, partial, previous);
+    }
+}
+
+/**
+ * Applies a RAM-only change from another tab. Keys excluded from sync stay tab-local, but a clear resets
+ * them too so a sign-out in one tab leaves nothing from the old session in the others.
+ */
+function applyRamOnlyMessage(message: RamOnlyMessage): void {
+    if (message.type === 'set') {
+        const pairsToApply = message.pairs.filter(([key]) => RamOnlySync.shouldSyncKey(key));
+        RamOnlySync.withoutSending(
+            pairsToApply.map(([key]) => key),
+            () => applyPairsFromOtherInstance(pairsToApply),
+        );
+        return;
+    }
+
+    const keysToReset = new Set([...cache.getAllKeys(), ...Object.keys(OnyxUtils.getDefaultKeyStates())]);
+    const pairs: StorageKeyValuePair[] = [];
+    for (const key of keysToReset) {
+        if (!OnyxKeys.isRamOnlyKey(key) || message.keysToPreserve.some((preserveKey) => OnyxKeys.isKeyMatch(preserveKey, key))) {
+            continue;
+        }
+        const defaultValue = OnyxUtils.getNullFreeDefaultKeyState(key) ?? null;
+        if (cache.get(key) !== defaultValue) {
+            pairs.push([key, defaultValue]);
+        }
+    }
+    RamOnlySync.withoutSending(
+        pairs.map(([key]) => key),
+        () => applyPairsFromOtherInstance(pairs),
+    );
+}
 
 /** Initialize the store with actions and listening for storage events */
 function init({
@@ -42,6 +126,7 @@ function init({
     enableDevTools = true,
     skippableCollectionMemberIDs = [],
     ramOnlyKeys = [],
+    ramOnlyKeysExcludedFromSync = [],
     snapshotMergeKeys = [],
 }: InitOptions): void {
     initDevTools(enableDevTools);
@@ -53,63 +138,23 @@ function init({
 
     OnyxKeys.setRamOnlyKeys(new Set<OnyxKey>(ramOnlyKeys));
 
-    if (shouldSyncMultipleInstances) {
-        // Cross-tab sync (InstanceSync) hands us the full batch of key/value pairs that changed together in
-        // a single write. We process it synchronously, grouping collection members so each affected
-        // collection is notified once (mirroring the local mergeCollection batching) instead of
-        // re-delivering the whole collection per member.
-        Storage.keepInstancesSync?.((pairs) => {
-            const individual: Array<[OnyxKey, OnyxEntry<KeyValueMapping[OnyxKey]>]> = [];
-            const collectionBatches = new Map<string, {partial: NonUndefined<OnyxCollection<KeyValueMapping[OnyxKey]>>; previous: NonUndefined<OnyxCollection<KeyValueMapping[OnyxKey]>>}>();
+    RamOnlySync.setKeysExcludedFromSync(new Set<OnyxKey>(ramOnlyKeysExcludedFromSync));
 
-            for (const [key, valueFromStorage] of pairs) {
+    if (shouldSyncMultipleInstances) {
+        Storage.keepInstancesSync?.(
+            (pairs) => {
                 // RAM-only keys should never sync from storage as they may have stale persisted data
                 // from before the key was migrated to RAM-only.
-                if (OnyxKeys.isRamOnlyKey(key)) {
-                    continue;
-                }
-
-                const value = utils.needsNormalization(valueFromStorage) ? utils.removeNestedNullValues(valueFromStorage) : valueFromStorage;
-
-                const collectionKey = OnyxKeys.getCollectionKey(key);
-                const isCollectionMember = !!collectionKey && OnyxKeys.isCollectionMemberKey(collectionKey, key);
-
-                // Capture the previous cached value before cache.set() so notifyCollection() can diff old vs new per member.
-                const previousValue = isCollectionMember ? cache.get(key) : undefined;
-                // The key stays indexed because this answer can predate a write of ours still on its way to storage, and only indexed keys get deleted by Onyx.clear and collection sweeps.
-                cache.set(key, value);
-                if (value === null || value === undefined) {
-                    cache.addRemovedInOtherInstanceKey(key);
-                }
-
-                if (isCollectionMember && collectionKey) {
-                    let batch = collectionBatches.get(collectionKey);
-                    if (!batch) {
-                        batch = {partial: {}, previous: {}};
-                        collectionBatches.set(collectionKey, batch);
-                    }
-                    batch.partial[key] = value;
-
-                    // Keep the earliest previous value in case the same member appears twice in one batch.
-                    if (!(key in batch.previous)) {
-                        batch.previous[key] = previousValue;
-                    }
-                } else {
-                    individual.push([key, value]);
-                }
-            }
-
-            // Non-collection keys: notify individually, matching notifyKey() semantics for exact keys.
-            for (const [key, value] of individual) {
-                OnyxUtils.notifyKey(key, value);
-            }
-
-            // One notifyCollection() per collection notifies the collection-root subscriber once and lets
-            // notifyCollection() decide which individual member subscribers actually changed.
-            for (const [collectionKey, {partial, previous}] of collectionBatches) {
-                OnyxUtils.notifyCollection(collectionKey, partial, previous);
-            }
-        });
+                applyPairsFromOtherInstance(pairs.filter(([key]) => !OnyxKeys.isRamOnlyKey(key)));
+            },
+            // A message applied during init would be overwritten by the default key states, and nothing sends it again.
+            (message) => {
+                OnyxUtils.afterInit(() => {
+                    applyRamOnlyMessage(message);
+                    return Promise.resolve();
+                });
+            },
+        );
     }
 
     OnyxUtils.initStoreValues(keys, initialKeyStates, evictableKeys);
@@ -120,7 +165,11 @@ function init({
     // and the evictable keys list depends on that index being populated.
     OnyxUtils.initializeWithDefaultKeyStates()
         .then(() => cache.addEvictableKeysToRecentlyAccessedList(OnyxKeys.isCollectionKey, OnyxUtils.getAllKeys))
-        .then(OnyxUtils.getDeferredInitTask().resolve);
+        .then(() => {
+            // Default key states are notified during init and must not reach other tabs.
+            RamOnlySync.setIsEnabled(shouldSyncMultipleInstances);
+            OnyxUtils.getDeferredInitTask().resolve();
+        });
 }
 
 /**
@@ -520,25 +569,34 @@ function clear(keysToPreserve: OnyxKey[] = []): Promise<void> {
 
                             cache.resetCacheMissReports();
 
+                            // Other tabs reset their own RAM-only keys from one message instead of per key.
+                            RamOnlySync.sendClear(keysToPreserve);
+
+                            // A value written during the clear was sent before the clear message, which resets it in other tabs.
+                            RamOnlySync.sendKeys([...keysWrittenDuringClear]);
+
                             // Notify the subscribers for each key/value group so they can receive the new values.
                             // Keys written during the clear are skipped, their subscribers already have the newer value.
-                            for (const [key, value] of Object.entries(keyValuesToResetIndividually)) {
-                                if (wasWrittenDuringClear(key)) {
-                                    continue;
+                            const resetKeys = [...Object.keys(keyValuesToResetIndividually), ...Object.values(keyValuesToResetAsCollection).flatMap((value) => Object.keys(value.newValues))];
+                            RamOnlySync.withoutSending(resetKeys, () => {
+                                for (const [key, value] of Object.entries(keyValuesToResetIndividually)) {
+                                    if (wasWrittenDuringClear(key)) {
+                                        continue;
+                                    }
+                                    OnyxUtils.notifyKey(key, value);
                                 }
-                                OnyxUtils.notifyKey(key, value);
-                            }
-                            for (const [key, value] of Object.entries(keyValuesToResetAsCollection)) {
-                                const writtenMemberKeys = Object.keys(value.newValues).filter(wasWrittenDuringClear);
-                                for (const memberKey of writtenMemberKeys) {
-                                    delete value.newValues[memberKey];
-                                    delete value.oldValues[memberKey];
+                                for (const [key, value] of Object.entries(keyValuesToResetAsCollection)) {
+                                    const writtenMemberKeys = Object.keys(value.newValues).filter(wasWrittenDuringClear);
+                                    for (const memberKey of writtenMemberKeys) {
+                                        delete value.newValues[memberKey];
+                                        delete value.oldValues[memberKey];
+                                    }
+                                    if (Object.keys(value.newValues).length === 0) {
+                                        continue;
+                                    }
+                                    OnyxUtils.notifyCollection(key, value.newValues, value.oldValues);
                                 }
-                                if (Object.keys(value.newValues).length === 0) {
-                                    continue;
-                                }
-                                OnyxUtils.notifyCollection(key, value.newValues, value.oldValues);
-                            }
+                            });
                         });
                 })
                 .then(() => undefined);
