@@ -18,6 +18,12 @@ type CollectionSnapshot = Readonly<NonUndefined<OnyxCollection<KeyValueMapping[O
  */
 const FROZEN_EMPTY_COLLECTION: Readonly<NonUndefined<OnyxCollection<KeyValueMapping[OnyxKey]>>> = Object.freeze({});
 
+/** The members that differ between a collection snapshot and the one it replaced, added and removed ones included */
+type CollectionSnapshotChanges = {
+    previous: CollectionSnapshot;
+    changedKeys: readonly OnyxKey[];
+};
+
 /**
  * Merge options shared by every cache write path (`merge()` and `hydrate()`'s fallback), so the
  * three call sites can't drift apart. Cached values must never hold nested nulls, and a source
@@ -77,6 +83,15 @@ class OnyxCache {
     /** Collections whose snapshots need rebuilding (lazy — rebuilt on next read) */
     private dirtyCollections: Set<CollectionKeyBase>;
 
+    /** Member count of each current collection snapshot, so a rebuild can tell whether members were removed */
+    private collectionSnapshotSizes: Map<OnyxKey, number>;
+
+    /**
+     * What each current snapshot changed against the one before it. Only the newest snapshot of a collection keeps an
+     * entry, so an entry never chains to older snapshots and keeps at most one of them alive.
+     */
+    private collectionSnapshotChanges: WeakMap<CollectionSnapshot, CollectionSnapshotChanges>;
+
     constructor() {
         this.storageKeys = new Set();
         this.nullishStorageKeys = new Set();
@@ -85,6 +100,8 @@ class OnyxCache {
         this.pendingPromises = new Map();
         this.collectionSnapshots = new Map();
         this.dirtyCollections = new Set();
+        this.collectionSnapshotSizes = new Map();
+        this.collectionSnapshotChanges = new WeakMap();
 
         // bind all public methods to prevent problems with `this`
         bindAll(
@@ -115,6 +132,7 @@ class OnyxCache {
             'setCollectionKeys',
             'hasValueChanged',
             'getCollectionData',
+            'getCollectionSnapshotChanges',
             'getState',
             'resetCacheMissReports',
         );
@@ -236,6 +254,7 @@ class OnyxCache {
         // If this is a collection key, clear its snapshot
         if (OnyxKeys.isCollectionKey(key)) {
             this.collectionSnapshots.delete(key);
+            this.collectionSnapshotSizes.delete(key);
         }
 
         this.storageKeys.delete(key);
@@ -519,8 +538,9 @@ class OnyxCache {
         const previousSnapshot = this.collectionSnapshots.get(collectionKey);
 
         const members: NonUndefined<OnyxCollection<KeyValueMapping[OnyxKey]>> = {};
-        let hasMemberChanges = false;
-        let hasMembers = false;
+        const changedKeys: OnyxKey[] = [];
+        let memberCount = 0;
+        let keptPreviousMemberCount = 0;
 
         // Use the indexed forward lookup for O(collectionMembers) iteration.
         // Falls back to scanning all storageKeys if the index isn't populated yet.
@@ -537,26 +557,30 @@ class OnyxCache {
             const val = this.storageMap[key];
             // Skip null/undefined values — they represent deleted or unset keys
             // and should not be included in the frozen collection snapshot.
-            if (val !== undefined && val !== null) {
-                members[key] = val;
-                hasMembers = true;
+            if (val === undefined || val === null) {
+                continue;
+            }
+            members[key] = val;
+            memberCount++;
 
-                // Check if this member's reference changed from the old snapshot
-                if (!hasMemberChanges && (!previousSnapshot || previousSnapshot[key] !== val)) {
-                    hasMemberChanges = true;
-                }
+            // Snapshots never hold nullish members, so undefined means the key is new
+            const previousVal = previousSnapshot?.[key];
+            if (previousVal !== undefined) {
+                keptPreviousMemberCount++;
+            }
+            if (previousVal !== val) {
+                changedKeys.push(key);
             }
         }
 
-        // Check if any members were removed from the previous snapshot.
-        // We can't rely on count comparison alone — if one key is removed and another added,
-        // the counts match but the snapshot content is different.
-        if (!hasMemberChanges && previousSnapshot) {
+        // Members of the previous snapshot that are gone. Counting first skips the walk on the common write that
+        // only changes or adds members; a count alone can't tell which ones went.
+        const previousMemberCount = previousSnapshot ? (this.collectionSnapshotSizes.get(collectionKey) ?? Object.keys(previousSnapshot).length) : 0;
+        if (previousSnapshot && keptPreviousMemberCount < previousMemberCount) {
             // oxlint-disable-next-line core/no-restricted-syntax
             for (const key in previousSnapshot) {
                 if (!(key in members)) {
-                    hasMemberChanges = true;
-                    break;
+                    changedKeys.push(key);
                 }
             }
         }
@@ -564,21 +588,36 @@ class OnyxCache {
         // If nothing actually changed, reuse the old snapshot reference.
         // This is critical: useSyncExternalStore uses === to detect changes,
         // so returning the same reference prevents unnecessary re-renders.
-        if (!hasMemberChanges && previousSnapshot) {
+        if (changedKeys.length === 0 && previousSnapshot) {
             return;
         }
 
         // When the collection has no members, reuse one shared empty object for every empty
         // collection. That way reads can tell a collection is empty with a quick `===` check
         // instead of looping over its keys every time.
-        if (!hasMembers) {
-            this.collectionSnapshots.set(collectionKey, FROZEN_EMPTY_COLLECTION);
-            return;
+        const snapshot = memberCount === 0 ? FROZEN_EMPTY_COLLECTION : Object.freeze(members);
+
+        this.collectionSnapshots.set(collectionKey, snapshot);
+        this.collectionSnapshotSizes.set(collectionKey, memberCount);
+
+        if (previousSnapshot && previousSnapshot !== FROZEN_EMPTY_COLLECTION) {
+            this.collectionSnapshotChanges.delete(previousSnapshot);
         }
+        // The shared empty snapshot belongs to every collection, so it can't carry one collection's changes
+        if (previousSnapshot && snapshot !== FROZEN_EMPTY_COLLECTION) {
+            this.collectionSnapshotChanges.set(snapshot, {previous: previousSnapshot, changedKeys});
+        }
+    }
 
-        Object.freeze(members);
-
-        this.collectionSnapshots.set(collectionKey, members);
+    /**
+     * The members a collection snapshot changed against the snapshot it replaced. Only the newest snapshot of each
+     * collection has an answer; for any other value it returns undefined.
+     */
+    getCollectionSnapshotChanges(snapshot: OnyxCollection<KeyValueMapping[OnyxKey]> | undefined): CollectionSnapshotChanges | undefined {
+        if (!snapshot) {
+            return undefined;
+        }
+        return this.collectionSnapshotChanges.get(snapshot);
     }
 
     /**
@@ -655,4 +694,4 @@ const instance = new OnyxCache();
 
 export default instance;
 export {TASK};
-export type {CacheTask};
+export type {CacheTask, CollectionSnapshotChanges};

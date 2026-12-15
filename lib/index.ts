@@ -20,12 +20,13 @@ import type {
 } from './types';
 import type {FetchStatus, ResultMetadata, UseOnyxResult, UseOnyxOptions} from './useOnyx';
 import useOnyx from './useOnyx';
+import createCollectionSelector from './selectors/createCollectionSelector';
 import type {OnyxStateView, UseOnyxStateOptions, UseOnyxStateSelector} from './useOnyxState';
 import useOnyxState from './useOnyxState';
 import type {OnyxSQLiteKeyValuePair} from './storage/providers/SQLiteProvider';
 
 export default Onyx;
-export {useOnyx, useOnyxState};
+export {useOnyx, useOnyxState, createCollectionSelector};
 export type {
     ConnectOptions,
     CustomTypeOptions,
