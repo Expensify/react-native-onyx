@@ -23,6 +23,9 @@ This method will be deprecated soon. Please use <code>Onyx.connectWithoutView()<
 <dt><a href="#connectWithoutView">connectWithoutView(connectOptions)</a> ⇒</dt>
 <dd><p>Connects to an Onyx key given the options passed and listens to its changes.</p>
 </dd>
+<dt><a href="#afterDelayedUpdates">afterDelayedUpdates()</a></dt>
+<dd><p>Runs <code>write</code> right away, or after the delayed <code>Onyx.update</code> calls when one is still waiting, so it cannot land before an update called earlier.</p>
+</dd>
 <dt><a href="#set">set(key, value, options)</a></dt>
 <dd><p>Write a value to our store with the given key</p>
 </dd>
@@ -180,6 +183,12 @@ For any other key, the callback fires with the value at that key; signature
 subscriber synchronously overwrites the key, later subscribers may not see the superseded
 value. `scheduleInitialSubscriberNotification` defers the initial cache read until relevant
 same-tick writes settle, without waiting for unrelated writes.
+<a name="afterDelayedUpdates"></a>
+
+## afterDelayedUpdates()
+Runs `write` right away, or after the delayed `Onyx.update` calls when one is still waiting, so it cannot land before an update called earlier.
+
+**Kind**: global function  
 <a name="set"></a>
 
 ## set(key, value, options)
