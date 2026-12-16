@@ -1,6 +1,6 @@
 import type {OnyxKey, OnyxUpdate} from '../../lib/types';
 import Onyx from '../../lib';
-import waitForPromisesToResolve from '../utils/waitForPromisesToResolve';
+import Storage from '../../lib/storage';
 
 const ONYX_KEYS = {COLLECTION: {ANIMALS: 'animals_', SNAPSHOT: 'snapshot_'}};
 const cat = `${ONYX_KEYS.COLLECTION.ANIMALS}cat`;
@@ -9,6 +9,7 @@ const snapshot = `${ONYX_KEYS.COLLECTION.SNAPSHOT}1`;
 const clearEntry: OnyxUpdate<OnyxKey> = {onyxMethod: Onyx.METHOD.CLEAR, key: cat};
 const setCat = {onyxMethod: Onyx.METHOD.SET, key: cat, value: {name: 'Kitty', avatarURL: 'url'}} as OnyxUpdate<OnyxKey>;
 const setSnapshot = (value: unknown) => ({onyxMethod: Onyx.METHOD.SET, key: snapshot, value}) as OnyxUpdate<OnyxKey>;
+const mergeSnapshot = (value: unknown) => ({onyxMethod: Onyx.METHOD.MERGE, key: snapshot, value}) as OnyxUpdate<OnyxKey>;
 
 describe('snapshot updates around a clear', () => {
     beforeAll(() => Onyx.init({keys: ONYX_KEYS}));
@@ -24,7 +25,6 @@ describe('snapshot updates around a clear', () => {
         // When a clearing batch updates the cat while another update replaces the snapshot with one that only holds the dog
         const replacement = {search: {count: 2}, data: {[dog]: {name: 'Rex'}}};
         await Promise.all([Onyx.update([setCat, clearEntry]), Onyx.update([setSnapshot(replacement)])]);
-        await waitForPromisesToResolve();
 
         // Then the replacement keeps only its own data, because the cat was never part of it
         expect(await Onyx.get(snapshot)).toEqual(replacement);
@@ -33,7 +33,6 @@ describe('snapshot updates around a clear', () => {
     it('syncs a snapshot written while the clear runs using its own fields', async () => {
         // When the replacement snapshot holds the cat with a different field than the old snapshot did
         await Promise.all([Onyx.update([setCat, clearEntry]), Onyx.update([setSnapshot({search: {count: 2}, data: {[cat]: {avatarURL: 'old'}}})])]);
-        await waitForPromisesToResolve();
 
         // Then only the field the replacement holds is updated, the old snapshot's fields are not added
         expect(await Onyx.get(snapshot)).toEqual({search: {count: 2}, data: {[cat]: {avatarURL: 'url'}}});
@@ -47,9 +46,53 @@ describe('snapshot updates around a clear', () => {
     ])('does not bring a cleared snapshot back when %s', async (_, run) => {
         // When an update of the cat overlaps a clear from another call
         await Promise.all(run());
-        await waitForPromisesToResolve();
 
         // Then the snapshot stays cleared instead of coming back as data without its search info
         expect(await Onyx.get(snapshot)).toBeUndefined();
+    });
+
+    it('still syncs snapshots preserved by a separate clear', async () => {
+        await Promise.all([Onyx.clear([snapshot]), Onyx.update([setCat])]);
+
+        expect(await Onyx.get(snapshot)).toEqual({search: {count: 1}, data: {[cat]: {name: 'Kitty'}}});
+    });
+
+    it('does not reject an unrelated update when a separate clear fails', async () => {
+        jest.mocked(Storage.removeItems).mockRejectedValueOnce(new Error('clear failed'));
+
+        await Promise.all([
+            expect(Onyx.clear()).rejects.toThrow('clear failed'),
+            expect(Onyx.update([{onyxMethod: Onyx.METHOD.SET, key: dog, value: {name: 'Rex'}}])).resolves.toBeUndefined(),
+        ]);
+    });
+
+    it('keeps a snapshot set after an update that overlaps a separate clear', async () => {
+        // When an update of the cat, a clear and a newer snapshot are issued in that order
+        const replacement = {search: {count: 1}, data: {[cat]: {name: 'New account'}}};
+        await Promise.all([Onyx.update([setCat]), Onyx.clear(), Onyx.update([setSnapshot(replacement)])]);
+
+        // Then the newer snapshot wins, as a set always replaces the snapshot merges queued before it
+        expect(await Onyx.get(snapshot)).toEqual(replacement);
+    });
+
+    it('does not bring a cleared snapshot back when a second clear follows one that preserved it', async () => {
+        // When a clear that keeps the snapshot is followed by a full clear while the cat is updated
+        const first = Onyx.clear([snapshot]);
+        const second = first.then(() => Onyx.clear());
+        await Promise.all([first, second, Onyx.update([setCat])]);
+
+        // Then the full clear removes the snapshot for good
+        expect(await Onyx.get(snapshot)).toBeUndefined();
+    });
+
+    it.each([
+        ['merge', mergeSnapshot({data: {[cat]: {name: 'Server result'}}})],
+        ['set', setSnapshot({search: {count: 9}, data: {[cat]: {name: 'Server result'}}})],
+    ])('lets an explicit snapshot %s in the batch win over the synced data while a clear keeps the snapshot', async (_, snapshotUpdate) => {
+        // When a batch updates the cat and writes the snapshot itself while a clear that keeps the snapshot runs
+        await Promise.all([Onyx.clear([snapshot]), Onyx.update([setCat, snapshotUpdate])]);
+
+        // Then the batch's own snapshot value wins, because the synced data is queued before the batch's writes
+        expect(await Onyx.get(snapshot)).toMatchObject({data: {[cat]: {name: 'Server result'}}});
     });
 });

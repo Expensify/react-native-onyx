@@ -767,12 +767,7 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
             return (clearPromise ?? Promise.resolve())
                 .then(() => {
                     // We need to run the snapshot updates before the other updates so the snapshot data can be updated before the loading state in the snapshot
-                    // A clear from another call may still be running; plan the snapshot merges from what it leaves, not from the snapshots it removes
-                    const pendingClear = cache.getTaskPromise(TASK.CLEAR);
-                    const snapshotUpdates = pendingClear
-                        ? [() => pendingClear.then(() => Promise.all(OnyxUtils.updateSnapshots(data, merge).map((p) => p()))).then(() => undefined)]
-                        : (snapshotPromises ?? OnyxUtils.updateSnapshots(data, merge));
-                    const finalPromises = snapshotUpdates.concat(promises);
+                    const finalPromises = (snapshotPromises ?? OnyxUtils.updateSnapshots(data, merge)).concat(promises);
                     return Promise.all(finalPromises.map((p) => p()));
                 })
                 .then(() => undefined);
