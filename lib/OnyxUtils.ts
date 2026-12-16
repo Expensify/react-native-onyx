@@ -898,8 +898,11 @@ function initializeWithDefaultKeyStates(): Promise<void> {
     // This is faster than lazy-loading individual keys because:
     // 1. One DB transaction instead of hundreds
     // 2. All subsequent reads are synchronous cache hits
+    const getAllStartTime = Date.now();
     return Storage.getAll()
         .then((pairs) => {
+            const getAllDurationMs = Date.now() - getAllStartTime;
+            const hydrateStartTime = Date.now();
             const allDataFromStorage: Record<string, unknown> = {};
             for (const [key, value] of pairs) {
                 // RAM-only keys should not be cached from storage as they may have stale persisted data
@@ -926,6 +929,7 @@ function initializeWithDefaultKeyStates(): Promise<void> {
             // No setAllKeys() call is needed: hydrate() calls addKey() for every key, which populates the
             // key index and registers collection member keys itself.
             cache.hydrate(allDataFromStorage);
+            Logger.logInfo(`Loaded database into cache. keyCount: ${pairs.length} getAllDurationMs: ${getAllDurationMs} hydrateDurationMs: ${Date.now() - hydrateStartTime}`);
 
             // For keys that have a developer-defined default (via `initialKeyStates`), merge the
             // persisted value with the default so new properties added in code updates are applied
