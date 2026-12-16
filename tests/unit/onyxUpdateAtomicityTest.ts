@@ -4,6 +4,7 @@ import type {OnyxKey, OnyxUpdate} from '../../lib/types';
 import Onyx from '../../lib';
 import cache from '../../lib/OnyxCache';
 import OnyxUtils from '../../lib/OnyxUtils';
+import Storage from '../../lib/storage';
 import waitForPromisesToResolve from '../utils/waitForPromisesToResolve';
 
 const ONYX_KEYS = {
@@ -462,5 +463,104 @@ describe('Onyx.update atomicity', () => {
         // Then the second key's subscriber ends on the value written by the callback, not the update's stale one
         expect(secondValues.at(-1)).toEqual({value: 'fromCallback'});
         expect(cache.get(ONYX_KEYS.SECOND)).toEqual({value: 'fromCallback'});
+    });
+
+    it('should apply an Onyx.merge called between two updates that wait for a pending clear before the second update', async () => {
+        // Given an Onyx.clear still running, so updates called now wait for it
+        await Onyx.set(ONYX_KEYS.FIRST, {value: 0});
+        await waitForPromisesToResolve();
+        Onyx.clear();
+
+        // When an update is called, then an Onyx.merge, then an update writing the same field as the merge
+        const firstUpdate = Onyx.update([{onyxMethod: Onyx.METHOD.SET, key: ONYX_KEYS.SECOND, value: {value: 1}}] as Array<OnyxUpdate<OnyxKey>>);
+        const mergePromise = Onyx.merge(ONYX_KEYS.FIRST, {value: 'merge'});
+        const secondUpdate = Onyx.update([{onyxMethod: Onyx.METHOD.MERGE, key: ONYX_KEYS.FIRST, value: {value: 'second update'}}] as Array<OnyxUpdate<OnyxKey>>);
+        await Promise.all([firstUpdate, mergePromise, secondUpdate]);
+        await waitForPromisesToResolve();
+
+        // Then the writes applied in call order, so the second update wins
+        expect(cache.get(ONYX_KEYS.FIRST)).toEqual({value: 'second update'});
+    });
+
+    it.each([
+        ['set', () => Onyx.set(REPORT_1, {value: 'later write'})],
+        ['multiSet', () => Onyx.multiSet({[REPORT_1]: {value: 'later write'}})],
+        ['mergeCollection', () => Onyx.mergeCollection(ONYX_KEYS.COLLECTION.REPORT, {[REPORT_1]: {value: 'later write'}})],
+        ['setCollection', () => Onyx.setCollection(ONYX_KEYS.COLLECTION.REPORT, {[REPORT_1]: {value: 'later write'}})],
+    ])('should apply an Onyx.%s called after an update that waits for a pending clear on top of it', async (_name, write) => {
+        // Given an Onyx.clear still running, so the update called now waits for it
+        await Onyx.set(REPORT_1, {value: 0});
+        await waitForPromisesToResolve();
+        Onyx.clear();
+
+        // When an update sets the key, and a direct write to the same key is called a few microtasks later
+        const updatePromise = Onyx.update([{onyxMethod: Onyx.METHOD.SET, key: REPORT_1, value: {value: 'update'}}] as Array<OnyxUpdate<OnyxKey>>);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        const writePromise = write();
+        await Promise.all([updatePromise, writePromise]);
+        await waitForPromisesToResolve();
+
+        // Then the later write wins instead of being overwritten by the update
+        expect(cache.get(REPORT_1)).toEqual({value: 'later write'});
+    });
+
+    it('should still apply an update that waits for an Onyx.clear when the clear fails', async () => {
+        // Given an Onyx.clear whose storage removal fails
+        await waitForPromisesToResolve();
+        jest.spyOn(Storage, 'removeItems').mockRejectedValueOnce(new Error('failed'));
+        const clearPromise = Onyx.clear().catch(() => undefined);
+
+        // When an update is called while the clear runs
+        const updatePromise = Onyx.update([{onyxMethod: Onyx.METHOD.SET, key: ONYX_KEYS.SECOND, value: {value: 1}}] as Array<OnyxUpdate<OnyxKey>>);
+        await Promise.all([clearPromise, updatePromise]);
+
+        // Then the update still applies, as it did not depend on the clear succeeding
+        expect(cache.get(ONYX_KEYS.SECOND)).toEqual({value: 1});
+    });
+
+    it('should notify the reset of a CLEAR in the update even when the update fails to apply', async () => {
+        // Given a key with a value, a subscriber to it, and snapshot handling that throws once
+        await Onyx.set(ONYX_KEYS.FIRST, {value: 0});
+        await waitForPromisesToResolve();
+        const callback = jest.fn();
+        connections.push(Onyx.connect({key: ONYX_KEYS.FIRST, callback}));
+        await waitForPromisesToResolve();
+        callback.mockClear();
+        const updateSnapshotsSpy = jest.spyOn(OnyxUtils, 'updateSnapshots').mockImplementationOnce(() => {
+            throw new Error('failed');
+        });
+
+        // When an update clears Onyx and its writes then fail to apply
+        await expect(
+            Onyx.update([
+                {onyxMethod: Onyx.METHOD.CLEAR, key: ''},
+                {onyxMethod: Onyx.METHOD.SET, key: ONYX_KEYS.SECOND, value: {value: 1}},
+            ] as Array<OnyxUpdate<OnyxKey>>),
+        ).rejects.toThrow('failed');
+        updateSnapshotsSpy.mockRestore();
+        await waitForPromisesToResolve();
+
+        // Then the subscriber still learns the key was cleared, instead of keeping the value from before the clear
+        expect(cache.get(ONYX_KEYS.FIRST)).toBeUndefined();
+        expect(callback).toHaveBeenLastCalledWith(undefined, ONYX_KEYS.FIRST);
+    });
+
+    it('should not merge snapshot changes into a snapshot that the same update replaces', async () => {
+        // Given a snapshot that holds a report
+        await Onyx.multiSet({[REPORT_1]: {value: 0}, [SNAPSHOT_1]: {data: {[REPORT_1]: {value: 0}}}});
+        await waitForPromisesToResolve();
+
+        // When one update replaces the snapshot with one that no longer holds the report, and merges the report
+        await Onyx.update([
+            {onyxMethod: Onyx.METHOD.SET, key: SNAPSHOT_1, value: {data: {[REPORT_2]: {value: 5}}}},
+            {onyxMethod: Onyx.METHOD.MERGE, key: REPORT_1, value: {value: 2, pendingAction: 'update'}},
+        ] as Array<OnyxUpdate<OnyxKey>>);
+        await waitForPromisesToResolve();
+
+        // Then the snapshot is what the update set, without the report brought back by the snapshot merge
+        expect(cache.get(SNAPSHOT_1)).toEqual({data: {[REPORT_2]: {value: 5}}});
+        expect(cache.get(REPORT_1)).toEqual({value: 2, pendingAction: 'update'});
     });
 });

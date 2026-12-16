@@ -272,6 +272,13 @@ function connectWithoutView<TKey extends OnyxKey>(connectOptions: ConnectOptions
 }
 
 /**
+ * Runs `write` right away, or after the delayed `Onyx.update` calls when one is still waiting, so it cannot land before an update called earlier.
+ */
+function afterDelayedUpdates(write: () => Promise<void>): Promise<void> {
+    return OnyxUtils.getLastDelayedUpdate() ? OnyxUtils.scheduleUpdate(undefined, write) : write();
+}
+
+/**
  * Write a value to our store with the given key
  *
  * @param key ONYXKEY to set
@@ -281,7 +288,7 @@ function connectWithoutView<TKey extends OnyxKey>(connectOptions: ConnectOptions
 function set<TKey extends OnyxKey>(key: TKey, value: OnyxSetInput<TKey>, options?: SetOptions): Promise<void> {
     return PendingWrites.trackPendingWrite(
         key,
-        OnyxUtils.afterInit(() => OnyxUtils.setWithRetry({key, value, options})),
+        OnyxUtils.afterInit(() => afterDelayedUpdates(() => OnyxUtils.setWithRetry({key, value, options}))),
     );
 }
 
@@ -295,7 +302,7 @@ function set<TKey extends OnyxKey>(key: TKey, value: OnyxSetInput<TKey>, options
 function multiSet(data: OnyxMultiSetInput): Promise<void> {
     return PendingWrites.trackPendingWrite(
         Object.keys(data),
-        OnyxUtils.afterInit(() => onyxSubscriptionManager.batch(() => OnyxUtils.multiSetWithRetry(data))),
+        OnyxUtils.afterInit(() => afterDelayedUpdates(() => onyxSubscriptionManager.batch(() => OnyxUtils.multiSetWithRetry(data)))),
     );
 }
 
@@ -425,12 +432,7 @@ function merge<TKey extends OnyxKey>(key: TKey, changes: OnyxMergeInput<TKey>): 
             // A running `Onyx.clear` resets keys, so read what it leaves. An `Onyx.update` still waiting to apply
             // was called before this merge, so the merge waits for it to keep call order.
             const readMergeBase = () => (cache.hasCacheForKey(key) ? (cache.get(key) as OnyxValue<TKey>) : undefined);
-            const pendingClear = cache.getTaskPromise(TASK.CLEAR);
-            const pendingUpdate = OnyxUtils.getLastDelayedUpdate();
-            const pendingWrite = pendingClear && pendingUpdate ? Promise.all([pendingClear, pendingUpdate]) : (pendingClear ?? pendingUpdate);
-            const mergeBase = pendingWrite ? pendingWrite.then(readMergeBase) : Promise.resolve(readMergeBase());
-
-            mergeQueuePromise[key] = mergeBase.then((valueFromGet) => {
+            const applyQueuedChanges = (valueFromGet: OnyxValue<TKey> | undefined): Promise<void> => {
                 // Calls to Onyx.set after a merge will terminate the current merge process and clear the merge queue
                 if (mergeQueue[key] !== queuedChanges) {
                     return Promise.resolve();
@@ -452,7 +454,20 @@ function merge<TKey extends OnyxKey>(key: TKey, changes: OnyxMergeInput<TKey>): 
                     }
                     OnyxUtils.sendActionToDevTools(OnyxUtils.METHOD.MERGE, key, changes, result.mergedValue);
                 });
-            });
+            };
+
+            const pendingClear = cache.getTaskPromise(TASK.CLEAR);
+            if (OnyxUtils.getLastDelayedUpdate()) {
+                // Joins the queue of delayed updates, so an update called after this merge cannot apply before it.
+                const settledClear = pendingClear?.then(
+                    () => undefined,
+                    () => undefined,
+                );
+                mergeQueuePromise[key] = OnyxUtils.scheduleUpdate(settledClear, () => applyQueuedChanges(readMergeBase()));
+            } else {
+                const mergeBase = pendingClear ? pendingClear.then(readMergeBase) : Promise.resolve(readMergeBase());
+                mergeQueuePromise[key] = mergeBase.then(applyQueuedChanges);
+            }
 
             return mergeQueuePromise[key];
         }),
@@ -475,7 +490,7 @@ function merge<TKey extends OnyxKey>(key: TKey, changes: OnyxMergeInput<TKey>): 
 function mergeCollection<TKey extends CollectionKeyBase>(collectionKey: TKey, collection: OnyxMergeCollectionInput<TKey>): Promise<void> {
     return PendingWrites.trackPendingWrite(
         Object.keys(collection),
-        OnyxUtils.afterInit(() => OnyxUtils.mergeCollectionWithPatches({collectionKey, collection})),
+        OnyxUtils.afterInit(() => afterDelayedUpdates(() => OnyxUtils.mergeCollectionWithPatches({collectionKey, collection}))),
     );
 }
 
@@ -769,6 +784,17 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
             // notifications until all of them are in, so no subscriber sees the cache with only part of the
             // update applied. Storage writes are issued as each write is applied, and the update resolves once
             // they all settle.
+            let isResetNotified = false;
+            const notifyResets = () => {
+                if (isResetNotified) {
+                    return;
+                }
+                isResetNotified = true;
+                for (const clearInUpdate of clearsInUpdate) {
+                    clearInUpdate.notifyReset();
+                }
+            };
+
             const applyUpdate = (): Promise<void> => {
                 try {
                     const persistedKeys = cache.getAllKeys();
@@ -852,8 +878,9 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
                     const setCollectionWrites = setCollectionOperations.map((setCollectionOperation) => () => setCollectionOperation(persistedKeys));
 
                     // The order decides which keys a collection gains first, and so the key order of its members.
-                    // Snapshot updates run before the other merges so the snapshot data is updated before the loading state in the snapshot.
-                    const writes = [...setWrites, ...snapshotWrites, ...setCollectionWrites, ...partialSetCollectionWrites, ...mergeWrites, ...mergeCollectionWrites];
+                    // Snapshot updates run first so the snapshot data is updated before the loading state in the snapshot,
+                    // and a set of a snapshot key in the same update replaces them.
+                    const writes = [...snapshotWrites, ...setWrites, ...setCollectionWrites, ...partialSetCollectionWrites, ...mergeWrites, ...mergeCollectionWrites];
                     // A write that throws is skipped, so the rest of the update still applies.
                     const runWrite = (write: () => Promise<void>): Promise<void> => {
                         try {
@@ -865,21 +892,28 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
                     };
                     const storageWrites = onyxSubscriptionManager.batch(() => {
                         // The update's own clears reset the cache before these writes, so they are delivered together.
-                        for (const clearInUpdate of clearsInUpdate) {
-                            clearInUpdate.notifyReset();
-                        }
+                        notifyResets();
                         return OnyxUtils.preservePendingMerges(() => writes.map(runWrite));
                     });
 
                     return Promise.all(storageWrites).then(() => undefined);
                 } catch (error) {
+                    notifyResets();
                     return Promise.reject(error);
                 }
             };
 
             // A running `Onyx.clear`, including one issued by this update, resets keys, so the update applies to what it leaves.
-            const pendingClear = clearsInUpdate.length > 0 ? Promise.all(clearsInUpdate.map((clearInUpdate) => clearInUpdate.promise)) : cache.getTaskPromise(TASK.CLEAR);
-            const preparation = pendingClear ? pendingClear.then(() => prepareSynchronousApply()) : prepareSynchronousApply();
+            // A clear the update did not issue still applies the update when it fails, as the update never depended on it.
+            const externalClear = cache.getTaskPromise(TASK.CLEAR);
+            const pendingClear =
+                clearsInUpdate.length > 0
+                    ? Promise.all(clearsInUpdate.map((clearInUpdate) => clearInUpdate.promise)).then(() => prepareSynchronousApply())
+                    : externalClear?.then(
+                          () => prepareSynchronousApply(),
+                          () => prepareSynchronousApply(),
+                      );
+            const preparation = pendingClear ?? prepareSynchronousApply();
 
             // The update applies a microtask after the call, as it always has, so code running right after
             // `Onyx.update()` still reads the values from before it. An `Onyx.merge` called earlier has its own
@@ -905,7 +939,7 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
 function setCollection<TKey extends CollectionKeyBase>(collectionKey: TKey, collection: OnyxSetCollectionInput<TKey>): Promise<void> {
     return PendingWrites.trackPendingWrite(
         Object.keys(collection),
-        OnyxUtils.afterInit(() => OnyxUtils.setCollectionWithRetry({collectionKey, collection})),
+        OnyxUtils.afterInit(() => afterDelayedUpdates(() => OnyxUtils.setCollectionWithRetry({collectionKey, collection}))),
     );
 }
 
