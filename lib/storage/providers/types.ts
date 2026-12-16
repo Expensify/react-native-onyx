@@ -15,6 +15,11 @@ type DatabaseSize = {
 /** Called with the full batch of key/value pairs that changed together in a single cross-tab sync event. */
 type OnStorageKeysChanged = (pairs: StorageKeyValuePair[]) => void;
 
+/** A RAM-only change sent to other tabs. RAM-only values never go through storage, so they travel by value. */
+type RamOnlyMessage = {type: 'set'; pairs: Array<[key: OnyxKey, value: OnyxValue<OnyxKey>]>} | {type: 'clear'; keysToPreserve: OnyxKey[]};
+
+type OnRamOnlyMessage = (message: RamOnlyMessage) => void;
+
 type StorageProvider<TStore> = {
     store: TStore;
 
@@ -100,8 +105,8 @@ type StorageProvider<TStore> = {
     /**
      * @param onStorageKeysChanged Storage synchronization mechanism keeping all opened tabs in sync
      */
-    keepInstancesSync?: (onStorageKeysChanged: OnStorageKeysChanged) => void;
+    keepInstancesSync?: (onStorageKeysChanged: OnStorageKeysChanged, onRamOnlyMessage?: OnRamOnlyMessage) => void;
 };
 
 export default StorageProvider;
-export type {StorageKeyList, StorageKeyValuePair, OnStorageKeysChanged};
+export type {StorageKeyList, StorageKeyValuePair, OnStorageKeysChanged, RamOnlyMessage, OnRamOnlyMessage};

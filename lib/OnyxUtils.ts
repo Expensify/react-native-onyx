@@ -5,6 +5,7 @@ import * as Logger from './Logger';
 import cache, {TASK} from './OnyxCache';
 import OnyxKeys from './OnyxKeys';
 import PendingWrites from './PendingWrites';
+import RamOnlySync from './RamOnlySync';
 import StorageCircuitBreaker from './StorageCircuitBreaker';
 import onyxSubscriptionManager from './OnyxSubscriptionManager';
 import Storage from './storage';
@@ -140,9 +141,9 @@ function getDeferredInitTask(): DeferredTask {
 }
 
 /** Signals a subscriber once after pending hydration, which fills the cache without notifying subscribers. */
-function scheduleHydrationNotification(notify: () => void): (() => void) | undefined {
+function scheduleHydrationNotification(notify: () => void): () => void {
     if (deferredInitTask.isResolved) {
-        return undefined;
+        return () => {};
     }
 
     let isActive = true;
@@ -546,6 +547,7 @@ function getCachedCollection<TKey extends CollectionKeyBase>(collectionKey: TKey
  * that also performs LRU bookkeeping for eviction.
  */
 function notifyKey<TKey extends OnyxKey>(key: TKey, value: OnyxValue<TKey>): void {
+    RamOnlySync.queueChangedKeys([key]);
     if (value !== null && value !== undefined) {
         cache.addLastAccessedKey(key, OnyxKeys.isCollectionKey(key));
     } else {
@@ -565,6 +567,7 @@ function notifyCollection<TKey extends CollectionKeyBase>(
     partialPreviousCollection?: OnyxCollection<KeyValueMapping[TKey]>,
 ): void {
     const changedKeys = Object.keys(partialCollection ?? {});
+    RamOnlySync.queueChangedKeys(changedKeys);
     for (const memberKey of changedKeys) {
         const value = partialCollection?.[memberKey];
         if (value !== null && value !== undefined) {
@@ -1811,6 +1814,7 @@ function clearOnyxUtilsInternals() {
     lastDelayedUpdate = undefined;
     preservePendingMergesDepth = 0;
     PendingWrites.clearPendingWrites();
+    RamOnlySync.reset();
 }
 
 const OnyxUtils = {

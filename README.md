@@ -157,7 +157,7 @@ const App = () => {
 export default App;
 ```
 
-The `useOnyx()` hook won't delay the rendering of the component using it while the key/entity is being fetched and passed to the component. However, you can simulate this behavior by checking if the `status` of the hook's result metadata is `loading`. When `status` is `loading` it means that the Onyx data is being loaded into cache and thus is not immediately available, while `loaded` means that the data is already loaded and available to be consumed.
+The `useOnyx()` hook won't delay the rendering of the component using it while `Onyx.init()` is loading the stored data into cache. If you need to wait for it, check if the `status` of the hook's result metadata is `loading`. `loading` means `Onyx.init()` hasn't finished yet, while `loaded` means the data has been loaded into cache and can be consumed.
 
 ```javascript
 const [reports, reportsResult] = useOnyx(ONYXKEYS.COLLECTION.REPORT);
@@ -416,6 +416,24 @@ Onyx.init({
 ```
 
 > Note: RAM-only keys still consume memory and will remain in cache until explicitly cleared or until Onyx.clear() is called. Use them judiciously for truly ephemeral data.
+
+#### RAM-only keys across browser tabs
+
+On web, when `shouldSyncMultipleInstances` is enabled, a change to a RAM-only key is sent to the other open tabs over a `BroadcastChannel`. The value is never written to storage. A tab applies the change only after the persisted writes made before it, so subscribers do not see a new RAM-only value next to older persisted data. A tab opened later does not receive earlier values.
+
+Concurrent writes to the same key are not reconciled. A message carries the whole value of the key, so when two tabs write the same RAM-only key at nearly the same time, each tab can end up with the other's value. This includes `Onyx.merge()`, where each tab sends its own merged result. Keep a key out of sync if tabs can write it at the same time and must agree on the result.
+
+To keep a key's value in the tab that wrote it, pass it in `ramOnlyKeysExcludedFromSync`. Collection keys exclude every member.
+
+```javascript
+Onyx.init({
+    keys: ONYXKEYS,
+    ramOnlyKeys: [ONYXKEYS.RAM_ONLY_KEY_1, ONYXKEYS.IS_LOADING_SOMETHING],
+    ramOnlyKeysExcludedFromSync: [ONYXKEYS.IS_LOADING_SOMETHING],
+});
+```
+
+`Onyx.clear()` in one tab resets the RAM-only keys of every tab, excluded keys included, apart from the keys passed in `keysToPreserve`.
 
 ### Usage
 
