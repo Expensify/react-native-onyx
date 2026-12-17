@@ -51,12 +51,13 @@ describe('Write data while Onyx.clear is in progress', () => {
     function holdNextRemoveItems() {
         const removeItemsMock = StorageMock.removeItems as jest.Mock;
         const originalImplementation = removeItemsMock.getMockImplementation();
-        removeItemsMock.mockImplementationOnce(
-            (keys: string[]) =>
-                new Promise((resolve) => {
-                    finishRemoveItems = () => resolve(originalImplementation?.(keys));
-                }),
-        );
+        removeItemsMock.mockImplementationOnce((keys: string[]) => {
+            // Storage applies operations in the order they are issued, so the removal takes effect now and only its completion is held.
+            const removal: unknown = originalImplementation?.(keys);
+            return new Promise((resolve) => {
+                finishRemoveItems = () => resolve(removal);
+            });
+        });
     }
 
     it('should keep values written to keys after the clear reset them', async () => {

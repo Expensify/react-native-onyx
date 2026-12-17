@@ -523,6 +523,9 @@ type ClearResult = {
     /** Resolves once the cache and storage are reset. */
     promise: Promise<void>;
 
+    /** Resolves once the cache is reset and the storage writes are issued. Writes that apply on top of the clear wait for this. */
+    reset: Promise<void>;
+
     /** Notifies subscribers of the reset keys. Only set up when the notifications were deferred. */
     notifyReset: () => void;
 };
@@ -533,15 +536,14 @@ type ClearResult = {
  */
 function clearInternal(keysToPreserve: OnyxKey[], deferNotifications: boolean): ClearResult {
     let notifyReset = () => {};
-
-    // Writes can land while storage clears (e.g. a new sign-in's session), so record them to avoid clobbering them.
-    // Matching on values instead would confuse them with reads refilling the cache from storage.
-    const keysWrittenDuringClear = new Set<OnyxKey>();
-    const removeWriteListener = PendingWrites.addWriteListener((keys) => {
-        for (const key of keys) {
-            keysWrittenDuringClear.add(key);
-        }
+    let storageWrites: Promise<void> = Promise.resolve();
+    let resolveReset: () => void = () => {};
+    let rejectReset: (error: unknown) => void = () => {};
+    const reset = new Promise<void>((resolve, reject) => {
+        resolveReset = resolve;
+        rejectReset = reject;
     });
+    reset.catch(() => {});
 
     const clearPromise = PendingWrites.trackPendingGlobalWrite(
         OnyxUtils.afterInit(() => {
@@ -564,17 +566,6 @@ function clearInternal(keysToPreserve: OnyxKey[], deferNotifications: boolean): 
 
                     const allKeys = new Set([...cachedKeys, ...initialKeys]);
 
-                    // A write issued before the reset below is overwritten by it, so only a cache value that differs from
-                    // what clear set counts as a write that landed after the reset.
-                    const valuesSetByClear: KeyValueMapping = {};
-                    const wasWrittenDuringClear = (key: OnyxKey): boolean => {
-                        if (!keysWrittenDuringClear.has(key) || !(key in valuesSetByClear)) {
-                            return false;
-                        }
-                        const currentValue = cache.get(key);
-                        return currentValue !== undefined && currentValue !== valuesSetByClear[key];
-                    };
-
                     OnyxUtils.cancelPendingMerges(pendingMergeEntries);
 
                     // The only keys that should not be cleared are:
@@ -594,7 +585,6 @@ function clearInternal(keysToPreserve: OnyxKey[], deferNotifications: boolean): 
                         if (!isKeyToPreserve) {
                             const oldValue = cache.get(key);
                             const newValue = OnyxUtils.getNullFreeDefaultKeyState(key);
-                            valuesSetByClear[key] = newValue;
                             if (newValue !== oldValue) {
                                 cache.set(key, newValue);
 
@@ -633,60 +623,38 @@ function clearInternal(keysToPreserve: OnyxKey[], deferNotifications: boolean): 
 
                     // Remove only the items that we want cleared from storage, and reset others to default
                     for (const key of keysToBeClearedFromStorage) cache.drop(key);
-                    return Storage.removeItems(keysToBeClearedFromStorage)
-                        .then(() => {
-                            // Save written keys again in case `removeItems` deleted them after they were stored.
-                            const writtenKeyValuePairs = Object.keys(valuesSetByClear)
-                                .filter((key) => !OnyxKeys.isRamOnlyKey(key) && wasWrittenDuringClear(key))
-                                .map((key): [OnyxKey, OnyxValue<OnyxKey>] => [key, cache.get(key)]);
-                            return Storage.multiSet([...defaultKeyValuePairs.filter(([key]) => !wasWrittenDuringClear(key)), ...writtenKeyValuePairs]);
-                        })
-                        .then(() => {
-                            DevTools.clearState(keysToPreserve);
+                    storageWrites = Promise.all([Storage.removeItems(keysToBeClearedFromStorage), Storage.multiSet(defaultKeyValuePairs)]).then(() => undefined);
 
-                            cache.resetCacheMissReports();
+                    DevTools.clearState(keysToPreserve);
 
-                            // Other tabs reset their own RAM-only keys from one message instead of per key.
-                            RamOnlySync.sendClear(keysToPreserve);
+                    cache.resetCacheMissReports();
 
-                            // A value written during the clear was sent before the clear message, which resets it in other tabs.
-                            RamOnlySync.sendKeys([...keysWrittenDuringClear]);
+                    // Other tabs reset their own RAM-only keys from one message instead of per key.
+                    RamOnlySync.sendClear(keysToPreserve);
 
-                            // Notify the subscribers for each key/value group so they can receive the new values.
-                            // Keys written during the clear are skipped, their subscribers already have the newer value.
-                            const resetKeys = [...Object.keys(keyValuesToResetIndividually), ...Object.values(keyValuesToResetAsCollection).flatMap((value) => Object.keys(value.newValues))];
-                            notifyReset = () =>
-                                RamOnlySync.withoutSending(resetKeys, () => {
-                                    for (const [key, value] of Object.entries(keyValuesToResetIndividually)) {
-                                        if (wasWrittenDuringClear(key)) {
-                                            continue;
-                                        }
-                                        OnyxUtils.notifyKey(key, value);
-                                    }
-                                    for (const [key, value] of Object.entries(keyValuesToResetAsCollection)) {
-                                        const writtenMemberKeys = Object.keys(value.newValues).filter(wasWrittenDuringClear);
-                                        for (const memberKey of writtenMemberKeys) {
-                                            delete value.newValues[memberKey];
-                                            delete value.oldValues[memberKey];
-                                        }
-                                        if (Object.keys(value.newValues).length === 0) {
-                                            continue;
-                                        }
-                                        OnyxUtils.notifyCollection(key, value.newValues, value.oldValues);
-                                    }
-                                });
-                            if (!deferNotifications) {
-                                notifyReset();
+                    // Notify the subscribers for each key/value group so they can receive the new values.
+                    const resetKeys = [...Object.keys(keyValuesToResetIndividually), ...Object.values(keyValuesToResetAsCollection).flatMap((value) => Object.keys(value.newValues))];
+                    notifyReset = () =>
+                        RamOnlySync.withoutSending(resetKeys, () => {
+                            for (const [key, value] of Object.entries(keyValuesToResetIndividually)) {
+                                OnyxUtils.notifyKey(key, value);
+                            }
+                            for (const [key, value] of Object.entries(keyValuesToResetAsCollection)) {
+                                OnyxUtils.notifyCollection(key, value.newValues, value.oldValues);
                             }
                         });
+                    if (!deferNotifications) {
+                        notifyReset();
+                    }
                 })
                 .then(() => undefined);
 
-            return cache.captureTask(TASK.CLEAR, promise) as Promise<void>;
+            promise.then(resolveReset, rejectReset);
+            return (cache.captureTask(TASK.CLEAR, promise) as Promise<void>).then(() => storageWrites);
         }),
     );
-    clearPromise.then(removeWriteListener, removeWriteListener);
-    return {promise: clearPromise, notifyReset: () => notifyReset()};
+    clearPromise.catch(rejectReset);
+    return {promise: clearPromise, reset, notifyReset: () => notifyReset()};
 }
 
 /**
@@ -908,7 +876,7 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
             const externalClear = cache.getTaskPromise(TASK.CLEAR);
             const pendingClear =
                 clearsInUpdate.length > 0
-                    ? Promise.all(clearsInUpdate.map((clearInUpdate) => clearInUpdate.promise)).then(() => prepareSynchronousApply())
+                    ? Promise.all(clearsInUpdate.map((clearInUpdate) => clearInUpdate.reset)).then(() => prepareSynchronousApply())
                     : externalClear?.then(
                           () => prepareSynchronousApply(),
                           () => prepareSynchronousApply(),
