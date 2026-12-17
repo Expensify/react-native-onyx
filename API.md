@@ -23,11 +23,28 @@ This method will be deprecated soon. Please use <code>Onyx.connectWithoutView()<
 <dt><a href="#connectWithoutView">connectWithoutView(connectOptions)</a> ⇒</dt>
 <dd><p>Connects to an Onyx key given the options passed and listens to its changes.</p>
 </dd>
+<dt><a href="#afterDelayedUpdates">afterDelayedUpdates()</a></dt>
+<dd><p>Runs <code>write</code> right away, or after the delayed <code>Onyx.update</code> calls when one is still waiting, so it cannot land before an update called earlier.</p>
+</dd>
 <dt><a href="#set">set(key, value, options)</a></dt>
 <dd><p>Write a value to our store with the given key</p>
 </dd>
 <dt><a href="#multiSet">multiSet(data)</a></dt>
 <dd><p>Sets multiple keys and values</p>
+</dd>
+<dt><a href="#applyMergeChanges">applyMergeChanges()</a></dt>
+<dd><p>Applies merge changes for <code>key</code> on top of <code>existingValue</code>. Changes incompatible with the existing value are
+dropped, a trailing <code>null</code> removes the key, and otherwise the merged value is written to the cache, subscribers
+are notified and the value is persisted. Resolves with the merged value, or <code>undefined</code> when nothing was merged.</p>
+</dd>
+<dt><a href="#mergeInUpdate">mergeInUpdate()</a></dt>
+<dd><p>Merges <code>changes</code> into <code>key</code> as part of an <code>Onyx.update</code>, synchronously writing the cache. An <code>Onyx.merge</code> still
+queued for the key was called after the update, so it is left to apply on top once it runs.</p>
+</dd>
+<dt><a href="#prepareSynchronousApply">prepareSynchronousApply()</a></dt>
+<dd><p>Loads what <code>Onyx.update</code> reads from storage, so it can then apply its writes synchronously: the persisted key
+index when it has not been read yet. The cache is hydrated eagerly, so merge targets need no read.
+Returns <code>undefined</code> when there is nothing to load.</p>
 </dd>
 <dt><a href="#merge">merge()</a></dt>
 <dd><p>Merge a new value into an existing value at a key.</p>
@@ -55,6 +72,10 @@ Storage.setItem(). Use Onyx.merge() instead if possible. Onyx.merge() calls
 Onyx.get(key) before calling Storage.setItem() via Onyx.set().
 Storage.setItem() from Onyx.clear() will have already finished and the merged
 value will be saved to storage after the default value.</p>
+</dd>
+<dt><a href="#clearInternal">clearInternal()</a></dt>
+<dd><p>Implements <code>Onyx.clear</code>. With <code>deferNotifications</code>, subscribers are not notified when the clear finishes;
+the caller calls <code>notifyReset</code> instead, so <code>Onyx.update</code> can deliver the reset together with its own writes.</p>
 </dd>
 <dt><a href="#update">update(data)</a> ⇒</dt>
 <dd><p>Insert API responses and lifecycle data into Onyx</p>
@@ -162,6 +183,12 @@ For any other key, the callback fires with the value at that key; signature
 subscriber synchronously overwrites the key, later subscribers may not see the superseded
 value. `scheduleInitialSubscriberNotification` defers the initial cache read until relevant
 same-tick writes settle, without waiting for unrelated writes.
+<a name="afterDelayedUpdates"></a>
+
+## afterDelayedUpdates()
+Runs `write` right away, or after the delayed `Onyx.update` calls when one is still waiting, so it cannot land before an update called earlier.
+
+**Kind**: global function  
 <a name="set"></a>
 
 ## set(key, value, options)
@@ -190,6 +217,29 @@ Sets multiple keys and values
 ```js
 Onyx.multiSet({'key1': 'a', 'key2': 'b'});
 ```
+<a name="applyMergeChanges"></a>
+
+## applyMergeChanges()
+Applies merge changes for `key` on top of `existingValue`. Changes incompatible with the existing value are
+dropped, a trailing `null` removes the key, and otherwise the merged value is written to the cache, subscribers
+are notified and the value is persisted. Resolves with the merged value, or `undefined` when nothing was merged.
+
+**Kind**: global function  
+<a name="mergeInUpdate"></a>
+
+## mergeInUpdate()
+Merges `changes` into `key` as part of an `Onyx.update`, synchronously writing the cache. An `Onyx.merge` still
+queued for the key was called after the update, so it is left to apply on top once it runs.
+
+**Kind**: global function  
+<a name="prepareSynchronousApply"></a>
+
+## prepareSynchronousApply()
+Loads what `Onyx.update` reads from storage, so it can then apply its writes synchronously: the persisted key
+index when it has not been read yet. The cache is hydrated eagerly, so merge targets need no read.
+Returns `undefined` when there is nothing to load.
+
+**Kind**: global function  
 <a name="merge"></a>
 
 ## merge()
@@ -256,6 +306,13 @@ value will be saved to storage after the default value.
 | --- | --- |
 | keysToPreserve | is a list of ONYXKEYS that should not be cleared with the rest of the data |
 
+<a name="clearInternal"></a>
+
+## clearInternal()
+Implements `Onyx.clear`. With `deferNotifications`, subscribers are not notified when the clear finishes;
+the caller calls `notifyReset` instead, so `Onyx.update` can deliver the reset together with its own writes.
+
+**Kind**: global function  
 <a name="update"></a>
 
 ## update(data) ⇒
