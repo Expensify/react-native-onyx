@@ -880,7 +880,7 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
                     // The order decides which keys a collection gains first, and so the key order of its members.
                     // Snapshot updates run first so the snapshot data is updated before the loading state in the snapshot,
                     // and a set of a snapshot key in the same update replaces them.
-                    const writes = [...snapshotWrites, ...setWrites, ...setCollectionWrites, ...partialSetCollectionWrites, ...mergeWrites, ...mergeCollectionWrites];
+                    const writes = [...snapshotWrites, ...setCollectionWrites, ...setWrites, ...partialSetCollectionWrites, ...mergeWrites, ...mergeCollectionWrites];
                     // A write that throws is skipped, so the rest of the update still applies.
                     const runWrite = (write: () => Promise<void>): Promise<void> => {
                         try {

@@ -487,7 +487,8 @@ function getAllKeys(): Promise<Set<OnyxKey>> {
         // Filter out RAM-only keys from storage results as they may be stale entries
         // from before the key was migrated to RAM-only.
         const filteredKeys = keys.filter((key) => !OnyxKeys.isRamOnlyKey(key));
-        cache.setAllKeys(filteredKeys);
+        // Keys written while the read was running are not in its result, so they are kept.
+        cache.setAllKeys([...filteredKeys, ...cache.getAllKeys()]);
 
         // return the updated set of keys
         return cache.getAllKeys();

@@ -563,4 +563,37 @@ describe('Onyx.update atomicity', () => {
         expect(cache.get(SNAPSHOT_1)).toEqual({data: {[REPORT_2]: {value: 5}}});
         expect(cache.get(REPORT_1)).toEqual({value: 2, pendingAction: 'update'});
     });
+
+    it('should keep a member that the update sets after a SET_COLLECTION of its collection', async () => {
+        // Given a collection with no members yet
+        await waitForPromisesToResolve();
+
+        // When one update replaces the collection and then sets a member it did not include
+        await Onyx.update([
+            {onyxMethod: Onyx.METHOD.SET_COLLECTION, key: ONYX_KEYS.COLLECTION.REPORT, value: {[REPORT_1]: {value: 1}}},
+            {onyxMethod: Onyx.METHOD.SET, key: REPORT_2, value: {value: 2}},
+        ] as Array<OnyxUpdate<OnyxKey>>);
+        await waitForPromisesToResolve();
+
+        // Then both members are kept, because the SET_COLLECTION applies first, as it did before updates applied atomically
+        expect(cache.get(REPORT_1)).toEqual({value: 1});
+        expect(cache.get(REPORT_2)).toEqual({value: 2});
+        expect(await Storage.getItem(REPORT_2)).toEqual({value: 2});
+    });
+
+    it('should remove a member merged right before an update whose SET_COLLECTION leaves it out while the key index is empty', async () => {
+        // Given a store whose key index is empty, so the update has to read it from storage before applying
+        await waitForPromisesToResolve();
+        cache.setAllKeys([]);
+
+        // When a member is merged and, in the same tick, an update replaces the collection without that member
+        Onyx.merge(REPORT_2, {value: 2});
+        await Onyx.update([{onyxMethod: Onyx.METHOD.SET_COLLECTION, key: ONYX_KEYS.COLLECTION.REPORT, value: {[REPORT_1]: {value: 1}}}] as Array<OnyxUpdate<OnyxKey>>);
+        await waitForPromisesToResolve();
+
+        // Then the merged member is removed, because the merge was called first and the SET_COLLECTION replaces the whole collection
+        expect(cache.get(REPORT_1)).toEqual({value: 1});
+        expect(cache.get(REPORT_2)).toBeUndefined();
+        expect(await Storage.getItem(REPORT_2)).toBeNull();
+    });
 });
