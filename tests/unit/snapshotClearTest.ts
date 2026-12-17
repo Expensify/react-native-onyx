@@ -1,6 +1,7 @@
 import type {OnyxKey, OnyxUpdate} from '../../lib/types';
 import Onyx from '../../lib';
 import Storage from '../../lib/storage';
+import createDeferredTask from '../../lib/createDeferredTask';
 import type DevToolsModule from '../../lib/DevTools';
 
 const ONYX_KEYS = {COLLECTION: {ANIMALS: 'animals_', SNAPSHOT: 'snapshot_'}};
@@ -196,5 +197,29 @@ describe('snapshot updates around a clear', () => {
             search: {count: 1},
             data: {[cat]: {name: 'Kitty'}},
         });
+    });
+
+    it('keeps an explicit snapshot set issued after a separate clear reset the cache', async () => {
+        // Given a separate clear that has reset the cache and is still removing keys from storage
+        const removeItems = jest.mocked(Storage.removeItems);
+        const removeOriginal = removeItems.getMockImplementation();
+        const removalStarted = createDeferredTask();
+        const releaseRemoval = createDeferredTask();
+        removeItems.mockImplementationOnce(async (keys) => {
+            removalStarted.resolve();
+            await releaseRemoval.promise;
+            return removeOriginal?.(keys);
+        });
+        const clearing = Onyx.clear();
+        await removalStarted.promise;
+
+        // When one batch updates the cat and sets the snapshot itself before the clear finishes
+        const explicit = {search: {count: 1}, data: {[cat]: {name: 'Explicit'}}};
+        const update = Onyx.update([setCat, setSnapshot(explicit)]);
+        releaseRemoval.resolve();
+        await Promise.all([clearing, update]);
+
+        // Then the batch's own snapshot wins, as the synced data is queued before it
+        expect(await Onyx.get(snapshot)).toEqual(explicit);
     });
 });
