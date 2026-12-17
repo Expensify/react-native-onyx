@@ -1,6 +1,7 @@
 import type {OnyxKey, OnyxUpdate} from '../../lib/types';
 import Onyx from '../../lib';
 import Storage from '../../lib/storage';
+import type DevToolsModule from '../../lib/DevTools';
 
 const ONYX_KEYS = {COLLECTION: {ANIMALS: 'animals_', SNAPSHOT: 'snapshot_'}};
 const cat = `${ONYX_KEYS.COLLECTION.ANIMALS}cat`;
@@ -131,5 +132,69 @@ describe('snapshot updates around a clear', () => {
 
         // Then the fresh snapshot gets the cat update, because the sync is planned from the snapshot the fresh merge left
         expect(await Onyx.get(snapshot)).toEqual({search: {count: 2}, data: {[cat]: {name: 'Kitty'}}});
+    });
+
+    it('does not copy a pre-clear field into a fresh snapshot merged after the clear starts', async () => {
+        // Given the old snapshot only contains name, not avatarURL
+        const oldUpdate = {
+            onyxMethod: Onyx.METHOD.SET,
+            key: cat,
+            value: {avatarURL: 'old-account'},
+        } as OnyxUpdate<OnyxKey>;
+
+        const fresh = {
+            search: {count: 2},
+            data: {[cat]: {avatarURL: 'new-account'}},
+        };
+
+        // When a fresh snapshot merge is issued after a clear starts
+        // but before the previous update dispatches its snapshot sync
+        await Promise.all([Onyx.update([oldUpdate]), Onyx.clear(), Onyx.merge(snapshot, fresh)]);
+
+        // Then the old live write was cleared and cannot modify the fresh snapshot
+        expect(await Onyx.get(cat)).toBeUndefined();
+        expect(await Onyx.get(snapshot)).toEqual(fresh);
+        expect(await Storage.getItem(snapshot)).toEqual(fresh);
+    });
+
+    it('sends the resolved snapshot delta to DevTools without the source batch', async () => {
+        // Given a DevTools observer and an update containing unrelated data
+        const devTools = jest.requireActual<{default: typeof DevToolsModule}>('../../lib/DevTools').default;
+        const register = jest.spyOn(devTools, 'registerAction');
+
+        const setDog = {
+            onyxMethod: Onyx.METHOD.SET,
+            key: dog,
+            value: {name: 'Unrelated'},
+        } as OnyxUpdate<OnyxKey>;
+
+        try {
+            // When a snapshot sync is deferred by a preserving clear
+            await Promise.all([Onyx.clear([snapshot]), Onyx.update([setCat, setDog])]);
+
+            // Then the snapshot action describes only the delta that was applied
+            const action = register.mock.calls.find(([type]) => type === `MERGE/${snapshot}`);
+
+            expect(action).toBeDefined();
+            expect(action?.[1]).toEqual({
+                data: {[cat]: {name: 'Kitty'}},
+            });
+        } finally {
+            register.mockRestore();
+        }
+    });
+
+    it('ignores an incompatible queued change when resolving a later snapshot sync', async () => {
+        // Given a preserved object snapshot and an incompatible array merge
+        const incompatible: Parameters<typeof Onyx.merge>[1] = [];
+
+        // When a valid cat update is queued behind the incompatible change
+        await Promise.all([Onyx.clear([snapshot]), Onyx.merge(snapshot, incompatible), Onyx.update([setCat])]);
+
+        // Then rejecting the array must not discard the valid synchronization
+        expect(await Onyx.get(snapshot)).toEqual({
+            search: {count: 1},
+            data: {[cat]: {name: 'Kitty'}},
+        });
     });
 });

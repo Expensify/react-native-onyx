@@ -402,7 +402,12 @@ function merge<TKey extends OnyxKey>(key: TKey, changes: OnyxMergeInput<TKey>): 
                     }
 
                     return OnyxMerge.applyMerge(key, existingValue, validChanges).then(({mergedValue}) => {
-                        OnyxUtils.sendActionToDevTools(OnyxUtils.METHOD.MERGE, key, changes, mergedValue);
+                        OnyxUtils.sendActionToDevTools(
+                            OnyxUtils.METHOD.MERGE,
+                            key,
+                            OnyxUtils.isDeferredSnapshotSync(changes) ? OnyxUtils.mergeChanges(validChanges).result : changes,
+                            mergedValue,
+                        );
                     });
                 } catch (error) {
                     Logger.logAlert(`An error occurred while applying merge for key: ${key}, Error: ${error instanceof Error ? error.toString() : String(error)}`);
