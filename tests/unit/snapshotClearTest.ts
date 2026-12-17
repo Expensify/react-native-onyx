@@ -116,4 +116,20 @@ describe('snapshot updates around a clear', () => {
         // Then the fresh snapshot is kept, as Onyx keeps writes issued after a clear starts
         expect(await Onyx.get(snapshot)).toEqual(fresh);
     });
+
+    it('keeps a snapshot removed earlier in the same merge queue removed while a clear runs', async () => {
+        // When a clear keeps the snapshot, but the snapshot is merged to null before an update of the cat is queued after it
+        await Promise.all([Onyx.clear([snapshot]), Onyx.merge(snapshot, null), Onyx.update([setCat])]);
+
+        // Then the snapshot stays removed, because the sync is planned from the snapshot the null left
+        expect(await Onyx.get(snapshot)).toBeUndefined();
+    });
+
+    it('syncs a snapshot merged earlier in the same merge queue while a clear runs', async () => {
+        // When a fresh snapshot is merged during a full clear, before an update of the cat is queued after it
+        await Promise.all([Onyx.clear(), Onyx.merge(snapshot, {search: {count: 2}, data: {[cat]: {name: 'Fresh'}}}), Onyx.update([setCat])]);
+
+        // Then the fresh snapshot gets the cat update, because the sync is planned from the snapshot the fresh merge left
+        expect(await Onyx.get(snapshot)).toEqual({search: {count: 2}, data: {[cat]: {name: 'Kitty'}}});
+    });
 });

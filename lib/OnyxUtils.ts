@@ -1053,16 +1053,27 @@ class DeferredSnapshotSync {
 }
 
 /**
- * Plans the snapshot syncs queued while a clear ran, from the snapshot their merge applies to: a snapshot the clear
- * removed gets nothing, and one written again during the clear only gets the fields it holds.
+ * Plans the snapshot syncs queued while a clear ran, from the snapshot as the earlier changes in the same queue leave it:
+ * a snapshot that is gone gets nothing, and one written again during the clear only gets the fields it holds.
  */
-function resolveDeferredSnapshotSyncs(queuedChanges: Array<OnyxValue<OnyxKey>>, existingValue: unknown): Array<OnyxValue<OnyxKey>> {
+function resolveDeferredSnapshotSyncs(queuedChanges: Array<OnyxValue<OnyxKey>>, existingValue: OnyxInput<OnyxKey>): Array<OnyxValue<OnyxKey>> {
+    if (!queuedChanges.some((change) => change instanceof DeferredSnapshotSync)) {
+        return queuedChanges;
+    }
+
+    let base = existingValue;
     return queuedChanges.flatMap((change) => {
         if (!(change instanceof DeferredSnapshotSync)) {
+            base = change === null ? null : mergeChanges([change], base).result;
             return [change];
         }
-        const updatedData = existingValue ? getSnapshotDataUpdate(change.snapshotCollectionKey, existingValue, change.flattenedData) : {};
-        return utils.isEmptyObject(updatedData) ? [] : [{data: updatedData}];
+        const updatedData = base ? getSnapshotDataUpdate(change.snapshotCollectionKey, base, change.flattenedData) : {};
+        if (utils.isEmptyObject(updatedData)) {
+            return [];
+        }
+        const plannedChange = {data: updatedData};
+        base = mergeChanges([plannedChange], base).result;
+        return [plannedChange];
     });
 }
 
