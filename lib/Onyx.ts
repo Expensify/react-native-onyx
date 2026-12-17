@@ -371,7 +371,7 @@ function merge<TKey extends OnyxKey>(key: TKey, changes: OnyxMergeInput<TKey>): 
                 const existingValue = cache.hasCacheForKey(key) ? (cache.get(key) as OnyxInput<TKey> | undefined) : baseValue;
 
                 try {
-                    const validChanges = mergeQueue[key].filter((change) => {
+                    const validChanges = OnyxUtils.resolveDeferredSnapshotSyncs(mergeQueue[key], existingValue).filter((change) => {
                         const {isCompatible, existingValueType, newValueType, isEmptyArrayCoercion} = utils.checkCompatibilityWithExistingValue(change, existingValue);
                         if (isEmptyArrayCoercion) {
                             // Merging an object into an empty array isn't semantically correct, but we allow it
@@ -402,7 +402,12 @@ function merge<TKey extends OnyxKey>(key: TKey, changes: OnyxMergeInput<TKey>): 
                     }
 
                     return OnyxMerge.applyMerge(key, existingValue, validChanges).then(({mergedValue}) => {
-                        OnyxUtils.sendActionToDevTools(OnyxUtils.METHOD.MERGE, key, changes, mergedValue);
+                        OnyxUtils.sendActionToDevTools(
+                            OnyxUtils.METHOD.MERGE,
+                            key,
+                            OnyxUtils.isDeferredSnapshotSync(changes) ? OnyxUtils.mergeChanges(validChanges).result : changes,
+                            mergedValue,
+                        );
                     });
                 } catch (error) {
                     Logger.logAlert(`An error occurred while applying merge for key: ${key}, Error: ${error instanceof Error ? error.toString() : String(error)}`);
@@ -649,7 +654,7 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
             };
 
             const promises: Array<() => Promise<void>> = [];
-            let clearPromise: Promise<void> = Promise.resolve();
+            let clearPromise: Promise<void> | undefined;
 
             const onyxMethods = Object.values(OnyxUtils.METHOD);
             for (const {onyxMethod, key, value} of data) {
@@ -761,12 +766,16 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
                 }
             }
 
-            const snapshotPromises = OnyxUtils.updateSnapshots(data, merge);
+            // A clear in this batch has to run before the snapshots are read, or a cleared snapshot is merged back as data without its search info
+            const snapshotPromises = clearPromise ? undefined : OnyxUtils.updateSnapshots(data, merge);
 
-            // We need to run the snapshot updates before the other updates so the snapshot data can be updated before the loading state in the snapshot
-            const finalPromises = snapshotPromises.concat(promises);
-
-            return clearPromise.then(() => Promise.all(finalPromises.map((p) => p()))).then(() => undefined);
+            return (clearPromise ?? Promise.resolve())
+                .then(() => {
+                    // We need to run the snapshot updates before the other updates so the snapshot data can be updated before the loading state in the snapshot
+                    const finalPromises = (snapshotPromises ?? OnyxUtils.updateSnapshots(data, merge)).concat(promises);
+                    return Promise.all(finalPromises.map((p) => p()));
+                })
+                .then(() => undefined);
         }),
     );
 }
