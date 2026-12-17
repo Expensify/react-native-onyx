@@ -1044,25 +1044,26 @@ function getSnapshotDataUpdate(snapshotCollectionKey: OnyxKey, snapshotEntryValu
     return updatedData;
 }
 
-/**
- * Re-plans a queued snapshot merge from what a finished `Onyx.clear` left: drops it when the clear removed the snapshot,
- * and limits it to the replacement's own fields when the snapshot was written again while the clear ran.
- */
-function replanSnapshotMergeAfterClear(snapshotCollectionKey: OnyxKey, snapshotEntryKey: OnyxKey, change: OnyxValue<OnyxKey>, flattenedData: SnapshotSourceEntry[]): void {
-    const queuedChanges = mergeQueue[snapshotEntryKey];
-    const index = queuedChanges?.indexOf(change) ?? -1;
-    // A set or the clear itself already dropped this merge
-    if (!queuedChanges || index === -1) {
-        return;
-    }
+/** A snapshot sync queued while a clear runs, with what to plan its data from once its merge applies. */
+class DeferredSnapshotSync {
+    constructor(
+        readonly snapshotCollectionKey: OnyxKey,
+        readonly flattenedData: SnapshotSourceEntry[],
+    ) {}
+}
 
-    const snapshotEntryValue = cache.get(snapshotEntryKey);
-    const updatedData = snapshotEntryValue ? getSnapshotDataUpdate(snapshotCollectionKey, snapshotEntryValue, flattenedData) : {};
-    if (utils.isEmptyObject(updatedData)) {
-        queuedChanges.splice(index, 1);
-        return;
-    }
-    queuedChanges[index] = {data: updatedData};
+/**
+ * Plans the snapshot syncs queued while a clear ran, from the snapshot their merge applies to: a snapshot the clear
+ * removed gets nothing, and one written again during the clear only gets the fields it holds.
+ */
+function resolveDeferredSnapshotSyncs(queuedChanges: Array<OnyxValue<OnyxKey>>, existingValue: unknown): Array<OnyxValue<OnyxKey>> {
+    return queuedChanges.flatMap((change) => {
+        if (!(change instanceof DeferredSnapshotSync)) {
+            return [change];
+        }
+        const updatedData = existingValue ? getSnapshotDataUpdate(change.snapshotCollectionKey, existingValue, change.flattenedData) : {};
+        return utils.isEmptyObject(updatedData) ? [] : [{data: updatedData}];
+    });
 }
 
 /**
@@ -1117,16 +1118,12 @@ function updateSnapshots<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>, me
         }
 
         promises.push(() => {
-            const change = {data: updatedData};
-            const pendingClear = cache.getTaskPromise(TASK.CLEAR);
-            if (!pendingClear) {
-                return mergeFn(snapshotEntryKey, change);
+            if (!cache.getTaskPromise(TASK.CLEAR)) {
+                return mergeFn(snapshotEntryKey, {data: updatedData});
             }
-
-            // Queue the merge now so later explicit writes still win. Register the recheck before merge
-            // reads its base from the same clear promise, so it never applies the pre-clear snapshot shape.
-            const recheck = pendingClear.then(() => replanSnapshotMergeAfterClear(snapshotCollectionKey, snapshotEntryKey, change, flattenedData));
-            return Promise.all([recheck, mergeFn(snapshotEntryKey, change)]).then(() => undefined);
+            // A clear that is still running resets the snapshots before this merge applies. Queue the merge in its usual place, so
+            // later writes still win, and plan its data when it applies, or a cleared snapshot comes back as data without its search info.
+            return mergeFn(snapshotEntryKey, new DeferredSnapshotSync(snapshotCollectionKey, flattenedData));
         });
     }
 
@@ -1774,6 +1771,7 @@ const OnyxUtils = {
     METHOD,
     NOT_DELIVERED,
     getMergeQueue,
+    resolveDeferredSnapshotSyncs,
     getMergeQueuePromise,
     getDefaultKeyStates,
     getNullFreeDefaultKeyState,

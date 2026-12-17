@@ -371,7 +371,7 @@ function merge<TKey extends OnyxKey>(key: TKey, changes: OnyxMergeInput<TKey>): 
                 const existingValue = cache.hasCacheForKey(key) ? (cache.get(key) as OnyxInput<TKey> | undefined) : baseValue;
 
                 try {
-                    const validChanges = mergeQueue[key].filter((change) => {
+                    const validChanges = OnyxUtils.resolveDeferredSnapshotSyncs(mergeQueue[key], existingValue).filter((change) => {
                         const {isCompatible, existingValueType, newValueType, isEmptyArrayCoercion} = utils.checkCompatibilityWithExistingValue(change, existingValue);
                         if (isEmptyArrayCoercion) {
                             // Merging an object into an empty array isn't semantically correct, but we allow it

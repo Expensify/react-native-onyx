@@ -95,4 +95,25 @@ describe('snapshot updates around a clear', () => {
         // Then the batch's own snapshot value wins, because the synced data is queued before the batch's writes
         expect(await Onyx.get(snapshot)).toMatchObject({data: {[cat]: {name: 'Server result'}}});
     });
+
+    it('does not bring a cleared snapshot back when another update lands between two clears', async () => {
+        // When a clear keeps the snapshot, then another update of the cat and a full clear start while the first update is queued
+        const first = Onyx.clear([snapshot]);
+        const second = first.then(() => Promise.all([Onyx.update([setCat]), Onyx.clear()]));
+        await Promise.all([first, second, Onyx.update([setCat])]);
+
+        // Then the full clear removes the snapshot for good, because both syncs are planned from the snapshot they apply to
+        expect(await Onyx.get(snapshot)).toBeUndefined();
+    });
+
+    it('keeps a snapshot merged while a second clear runs', async () => {
+        // When an update of the cat is queued across a full clear, and a fresh snapshot is merged right after a second clear starts
+        const fresh = {search: {count: 1}, data: {[cat]: {name: 'New account'}}};
+        const first = Onyx.clear();
+        const second = first.then(() => Promise.all([Onyx.clear(), Onyx.merge(snapshot, fresh)]));
+        await Promise.all([first, second, Onyx.update([setCat])]);
+
+        // Then the fresh snapshot is kept, as Onyx keeps writes issued after a clear starts
+        expect(await Onyx.get(snapshot)).toEqual(fresh);
+    });
 });
