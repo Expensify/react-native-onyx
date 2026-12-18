@@ -1,5 +1,10 @@
 import type {Connection, ConnectOptions, OnyxUpdate} from './Onyx';
 import Onyx from './Onyx';
+import filterMembers from './filterMembers';
+import type {MemberPredicate} from './filterMembers';
+import mapCollection from './mapCollection';
+import type {MappedCollection, MemberMapper} from './mapCollection';
+import shared from './shared';
 import type {
     CustomTypeOptions,
     KeyValueMapping,
@@ -25,12 +30,15 @@ import useOnyxState from './useOnyxState';
 import type {OnyxSQLiteKeyValuePair} from './storage/providers/SQLiteProvider';
 
 export default Onyx;
-export {useOnyx, useOnyxState};
+export {filterMembers, mapCollection, shared, useOnyx, useOnyxState};
 export type {
     ConnectOptions,
     CustomTypeOptions,
     FetchStatus,
     KeyValueMapping,
+    MappedCollection,
+    MemberMapper,
+    MemberPredicate,
     NullishDeep,
     OnyxCollection,
     OnyxEntry,
