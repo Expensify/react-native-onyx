@@ -10,9 +10,11 @@ type FilteredList<TMember> = {
     indexByKey: ReadonlyMap<string, number>;
 };
 
-type PredicateState<TMember> = {
-    passes: WeakMap<WeakKey, {memberKey: string; pass: boolean}>;
-    lists: WeakMap<WeakKey, FilteredList<TMember>>;
+type PredicateState<TMember, TParams extends readonly unknown[]> = {
+    predicate: MemberPredicate<TMember, TParams>;
+    params: TParams;
+    passesByMember: WeakMap<WeakKey, {memberKey: string; passes: boolean}>;
+    listsBySnapshot: WeakMap<WeakKey, FilteredList<TMember>>;
     lastList: FilteredList<TMember>;
 };
 
@@ -20,9 +22,9 @@ const MAX_PARAMS_PER_PREDICATE = 8;
 
 const EMPTY_LIST: FilteredList<never> = {list: Object.freeze([]), indexByKey: new Map()};
 
-const statesByPredicate = new WeakMap<MemberPredicate<never, never>, ParamsCache<readonly unknown[], PredicateState<unknown>>>();
+const statesByPredicate = new WeakMap<MemberPredicate<never, never>, ParamsCache<readonly unknown[], unknown>>();
 
-function getState<TMember>(predicate: MemberPredicate<never, never>, params: readonly unknown[]): PredicateState<TMember> {
+function getState<TMember, TParams extends readonly unknown[]>(predicate: MemberPredicate<TMember, TParams>, params: TParams): PredicateState<TMember, TParams> {
     let states = statesByPredicate.get(predicate);
     if (!states) {
         states = createParamsCache(MAX_PARAMS_PER_PREDICATE);
@@ -30,44 +32,47 @@ function getState<TMember>(predicate: MemberPredicate<never, never>, params: rea
     }
     let state = states.get(params);
     if (!state) {
-        state = {passes: new WeakMap(), lists: new WeakMap(), lastList: EMPTY_LIST};
+        state = {predicate, params, passesByMember: new WeakMap(), listsBySnapshot: new WeakMap(), lastList: EMPTY_LIST} satisfies PredicateState<TMember, TParams>;
         states.add(params, state);
     }
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- every state under this predicate holds its members
-    return state as PredicateState<TMember>;
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- every state under this predicate was created for it above
+    return state as PredicateState<TMember, TParams>;
 }
 
-function doesPass<TMember, TParams extends readonly unknown[]>(
-    state: PredicateState<TMember>,
-    member: TMember,
-    memberKey: string,
-    predicate: MemberPredicate<TMember, TParams>,
-    params: TParams,
-): boolean {
-    if (typeof member !== 'object' || member === null) {
-        return predicate(member, memberKey, ...params);
-    }
-    const cached = state.passes.get(member);
-    if (cached?.memberKey === memberKey) {
-        return cached.pass;
-    }
-    const pass = predicate(member, memberKey, ...params);
-    state.passes.set(member, {memberKey, pass});
-    return pass;
-}
-
-function isSameList<TMember>(list: readonly TMember[], previous: readonly TMember[]): boolean {
-    return list.length === previous.length && list.every((member, index) => member === previous[index]);
-}
-
-function patchPreviousList<TMember, TParams extends readonly unknown[]>(
-    state: PredicateState<TMember>,
+function filterWithoutCache<TMember, TParams extends readonly unknown[]>(
     collection: NonNullable<OnyxCollection<TMember>>,
     predicate: MemberPredicate<TMember, TParams>,
     params: TParams,
+): readonly TMember[] {
+    const list: TMember[] = [];
+    for (const memberKey of Object.keys(collection)) {
+        const member = collection[memberKey];
+        if (member !== undefined && predicate(member, memberKey, ...params)) {
+            list.push(member);
+        }
+    }
+    return list;
+}
+
+function doesCachedMemberPass<TMember, TParams extends readonly unknown[]>(state: PredicateState<TMember, TParams>, member: TMember, memberKey: string): boolean {
+    if (typeof member !== 'object' || member === null) {
+        return state.predicate(member, memberKey, ...state.params);
+    }
+    const cached = state.passesByMember.get(member);
+    if (cached?.memberKey === memberKey) {
+        return cached.passes;
+    }
+    const passes = state.predicate(member, memberKey, ...state.params);
+    state.passesByMember.set(member, {memberKey, passes});
+    return passes;
+}
+
+function patchPreviousList<TMember, TParams extends readonly unknown[]>(
+    state: PredicateState<TMember, TParams>,
+    collection: NonNullable<OnyxCollection<TMember>>,
 ): FilteredList<TMember> | undefined {
     const changes = cache.getCollectionSnapshotChanges(collection);
-    const previous = changes ? state.lists.get(changes.previous) : undefined;
+    const previous = changes ? state.listsBySnapshot.get(changes.previous) : undefined;
     if (!changes || !previous) {
         return undefined;
     }
@@ -75,15 +80,15 @@ function patchPreviousList<TMember, TParams extends readonly unknown[]>(
     let list: TMember[] | undefined;
     for (const memberKey of changes.changedKeys) {
         const member = collection[memberKey];
-        const pass = member !== undefined && doesPass(state, member, memberKey, predicate, params);
         const index = previous.indexByKey.get(memberKey);
-        if (index === undefined) {
-            if (pass) {
-                return undefined;
-            }
+        const wasInList = index !== undefined;
+        const isInList = member !== undefined && doesCachedMemberPass(state, member, memberKey);
+
+        if (!wasInList && !isInList) {
             continue;
         }
-        if (!pass || member === undefined) {
+        const wouldShiftIndexes = !wasInList || !isInList;
+        if (wouldShiftIndexes) {
             return undefined;
         }
         list ??= previous.list.slice();
@@ -92,17 +97,16 @@ function patchPreviousList<TMember, TParams extends readonly unknown[]>(
     return list ? {list: Object.freeze(list), indexByKey: previous.indexByKey} : previous;
 }
 
-function filterAllMembers<TMember, TParams extends readonly unknown[]>(
-    state: PredicateState<TMember>,
-    collection: NonNullable<OnyxCollection<TMember>>,
-    predicate: MemberPredicate<TMember, TParams>,
-    params: TParams,
-): FilteredList<TMember> {
+function isSameList<TMember>(list: readonly TMember[], previous: readonly TMember[]): boolean {
+    return list.length === previous.length && list.every((member, index) => member === previous[index]);
+}
+
+function filterAllMembers<TMember, TParams extends readonly unknown[]>(state: PredicateState<TMember, TParams>, collection: NonNullable<OnyxCollection<TMember>>): FilteredList<TMember> {
     const list: TMember[] = [];
     const indexByKey = new Map<string, number>();
     for (const memberKey of Object.keys(collection)) {
         const member = collection[memberKey];
-        if (member === undefined || !doesPass(state, member, memberKey, predicate, params)) {
+        if (member === undefined || !doesCachedMemberPass(state, member, memberKey)) {
             continue;
         }
         indexByKey.set(memberKey, list.length);
@@ -128,21 +132,18 @@ function filterMembers<TMember, TParams extends readonly unknown[]>(
     }
 
     // The cache lookup goes first: Object.isFrozen walks every key of a large collection, so only a miss pays for it
-    const state = getState<TMember>(predicate, params);
-    const cached = state.lists.get(collection);
+    const state = getState(predicate, params);
+    const cached = state.listsBySnapshot.get(collection);
     if (cached) {
         return cached.list;
     }
     if (!Object.isFrozen(collection)) {
-        return Object.keys(collection).flatMap((memberKey) => {
-            const member = collection[memberKey];
-            return member !== undefined && predicate(member, memberKey, ...params) ? [member] : [];
-        });
+        return filterWithoutCache(collection, predicate, params);
     }
 
-    const filtered = patchPreviousList(state, collection, predicate, params) ?? filterAllMembers(state, collection, predicate, params);
+    const filtered = patchPreviousList(state, collection) ?? filterAllMembers(state, collection);
     state.lastList = filtered;
-    state.lists.set(collection, filtered);
+    state.listsBySnapshot.set(collection, filtered);
     return filtered.list;
 }
 

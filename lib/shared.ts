@@ -1,50 +1,44 @@
-type CacheNode = {
-    byObject: WeakMap<WeakKey, CacheNode>;
-    byPrimitive: Map<unknown, CacheNode>;
-    hasResult: boolean;
-    result?: unknown;
+type SharedFunction = (...args: never[]) => unknown;
+
+type SingleArgCache = {
+    results: WeakMap<WeakKey, {result: unknown}>;
+    lastKey: WeakKey | undefined;
+    lastResult: unknown;
 };
 
-type CacheRoot = {
-    node: CacheNode;
-    hasLastResult: boolean;
-    lastResult?: unknown;
+type ArgsTrieNode = {
+    byReference: WeakMap<WeakKey, ArgsTrieNode>;
+    byValue: Map<unknown, ArgsTrieNode>;
+    hasResult: boolean;
+    result: unknown;
 };
+
+type MultiArgCache = {
+    root: ArgsTrieNode;
+    lastResult: unknown;
+};
+
+const MAX_CACHED_ARGS = 16;
 
 const NULL_KEY = Object.freeze({});
 const UNDEFINED_KEY = Object.freeze({});
 
-type SingleArgRoot = {
-    results: WeakMap<WeakKey, {result: unknown}>;
-    hasLastResult: boolean;
-    lastResult?: unknown;
+const singleArgCaches = new WeakMap<SharedFunction, SingleArgCache>();
 
-    lastKey?: WeakKey;
-};
+const multiArgCaches = new WeakMap<SharedFunction, Map<number, MultiArgCache>>();
 
-type SharedFunction = (...args: never[]) => unknown;
-
-const singleArgRoots = new WeakMap<SharedFunction, SingleArgRoot>();
-
-const rootsByFunction = new WeakMap<SharedFunction, Map<number, CacheRoot>>();
-
-const MAX_CACHED_ARGS = 16;
-
-function createNode(): CacheNode {
-    return {byObject: new WeakMap(), byPrimitive: new Map(), hasResult: false};
+function isObjectOrFunction(arg: unknown): arg is WeakKey {
+    return (typeof arg === 'object' && arg !== null) || typeof arg === 'function';
 }
 
-function toObjectKey(arg: unknown): WeakKey | undefined {
+function toReferenceKey(arg: unknown): WeakKey | undefined {
     if (arg === null) {
         return NULL_KEY;
     }
     if (arg === undefined) {
         return UNDEFINED_KEY;
     }
-    if (typeof arg === 'object' || typeof arg === 'function') {
-        return arg;
-    }
-    return undefined;
+    return isObjectOrFunction(arg) ? arg : undefined;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -72,114 +66,123 @@ function isShallowEqual(first: unknown, second: unknown): boolean {
     return firstKeys.every((key) => key in second && Object.is(first[key], second[key]));
 }
 
-function childOf(node: CacheNode, arg: unknown): CacheNode {
-    const objectKey = toObjectKey(arg);
-    if (objectKey) {
-        let child = node.byObject.get(objectKey);
-        if (!child) {
-            child = createNode();
-            node.byObject.set(objectKey, child);
-        }
-        return child;
+function keepLastResultIfEqual(lastResult: unknown, args: readonly unknown[], result: unknown): unknown {
+    const isPassedThroughArg = args.includes(result);
+    return !isPassedThroughArg && isShallowEqual(result, lastResult) ? lastResult : result;
+}
+
+function sharedSingleArg<TArgs extends readonly unknown[], TResult>(fn: (...args: TArgs) => TResult, args: TArgs, key: WeakKey): TResult {
+    let cache = singleArgCaches.get(fn);
+    if (!cache) {
+        cache = {results: new WeakMap(), lastKey: undefined, lastResult: undefined};
+        singleArgCaches.set(fn, cache);
     }
 
-    let child = node.byPrimitive.get(arg);
+    if (cache.lastKey !== key) {
+        let cached = cache.results.get(key);
+        if (!cached) {
+            cached = {result: keepLastResultIfEqual(cache.lastResult, args, fn(...args))};
+            cache.results.set(key, cached);
+        }
+        cache.lastKey = key;
+        cache.lastResult = cached.result;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the cache only holds results of this fn
+    return cache.lastResult as TResult;
+}
+
+function createNode(): ArgsTrieNode {
+    return {byReference: new WeakMap(), byValue: new Map(), hasResult: false, result: undefined};
+}
+
+function getArgsShape(args: readonly unknown[]): number | undefined {
+    if (args.length > MAX_CACHED_ARGS) {
+        return undefined;
+    }
+
+    let shape = 1;
+    let hasObjectArg = false;
+    let hasValueArg = false;
+    for (const arg of args) {
+        const isKeyedByReference = toReferenceKey(arg) !== undefined;
+        shape = shape * 2 + (isKeyedByReference ? 1 : 0);
+        hasObjectArg ||= isObjectOrFunction(arg);
+        hasValueArg ||= !isKeyedByReference;
+    }
+
+    const wouldNeverBeReleased = hasValueArg && !hasObjectArg;
+    return wouldNeverBeReleased ? undefined : shape;
+}
+
+function getMultiArgCache(fn: SharedFunction, shape: number): MultiArgCache {
+    let cachesByShape = multiArgCaches.get(fn);
+    if (!cachesByShape) {
+        cachesByShape = new Map();
+        multiArgCaches.set(fn, cachesByShape);
+    }
+    let cache = cachesByShape.get(shape);
+    if (!cache) {
+        cache = {root: createNode(), lastResult: undefined};
+        cachesByShape.set(shape, cache);
+    }
+    return cache;
+}
+
+function childByReference(node: ArgsTrieNode, key: WeakKey): ArgsTrieNode {
+    let child = node.byReference.get(key);
     if (!child) {
         child = createNode();
-        node.byPrimitive.set(arg, child);
+        node.byReference.set(key, child);
     }
     return child;
 }
 
-function pickStableResult(hasLastResult: boolean, lastResult: unknown, args: readonly unknown[], result: unknown): unknown {
-    return hasLastResult && !args.includes(result) && isShallowEqual(result, lastResult) ? lastResult : result;
+function childByValue(node: ArgsTrieNode, value: unknown): ArgsTrieNode {
+    let child = node.byValue.get(value);
+    if (!child) {
+        child = createNode();
+        node.byValue.set(value, child);
+    }
+    return child;
 }
 
-function isObjectArgAt(objectArgBits: number, index: number): boolean {
-    return Math.floor(objectArgBits / 2 ** index) % 2 === 1;
+function findNode(root: ArgsTrieNode, args: readonly unknown[]): ArgsTrieNode {
+    let node = root;
+    for (const arg of args) {
+        const key = toReferenceKey(arg);
+        if (key) {
+            node = childByReference(node, key);
+        }
+    }
+    for (const arg of args) {
+        if (toReferenceKey(arg) === undefined) {
+            node = childByValue(node, arg);
+        }
+    }
+    return node;
 }
 
-function sharedSingleArg<TArgs extends readonly unknown[], TResult>(fn: (...args: TArgs) => TResult, args: TArgs, key: WeakKey): TResult {
-    let root = singleArgRoots.get(fn);
-    if (!root) {
-        root = {results: new WeakMap(), hasLastResult: false};
-        singleArgRoots.set(fn, root);
+function sharedMultiArg<TArgs extends readonly unknown[], TResult>(fn: (...args: TArgs) => TResult, args: TArgs, shape: number): TResult {
+    const cache = getMultiArgCache(fn, shape);
+    const node = findNode(cache.root, args);
+
+    if (!node.hasResult) {
+        node.result = keepLastResultIfEqual(cache.lastResult, args, fn(...args));
+        node.hasResult = true;
+        cache.lastResult = node.result;
     }
-    if (root.lastKey === key) {
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the root only holds results of this fn
-        return root.lastResult as TResult;
-    }
-    const cached = root.results.get(key);
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the root only holds results of this fn
-    const result = (cached ? cached.result : pickStableResult(root.hasLastResult, root.lastResult, args, fn(...args))) as TResult;
-    if (!cached) {
-        root.results.set(key, {result});
-    }
-    root.lastKey = key;
-    root.lastResult = result;
-    root.hasLastResult = true;
-    return result;
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the node only holds results of this fn
+    return node.result as TResult;
 }
 
 function shared<TArgs extends readonly unknown[], TResult>(fn: (...args: TArgs) => TResult, ...args: TArgs): TResult {
     if (args.length === 1) {
-        const key = toObjectKey(args[0]);
+        const key = toReferenceKey(args[0]);
         return key ? sharedSingleArg(fn, args, key) : fn(...args);
     }
-    if (args.length > MAX_CACHED_ARGS) {
-        return fn(...args);
-    }
 
-    let objectArgBits = 0;
-    let hasReleasableArg = false;
-    let hasPrimitiveArg = false;
-    for (let index = 0; index < args.length; index++) {
-        const arg = args[index];
-        if (toObjectKey(arg) === undefined) {
-            hasPrimitiveArg = true;
-            continue;
-        }
-        objectArgBits += 2 ** index;
-        hasReleasableArg ||= arg !== null && arg !== undefined;
-    }
-    if (!hasReleasableArg && hasPrimitiveArg) {
-        return fn(...args);
-    }
-
-    let roots = rootsByFunction.get(fn);
-    if (!roots) {
-        roots = new Map();
-        rootsByFunction.set(fn, roots);
-    }
-    const shape = args.length * 2 ** MAX_CACHED_ARGS + objectArgBits;
-    let root = roots.get(shape);
-    if (!root) {
-        root = {node: createNode(), hasLastResult: false};
-        roots.set(shape, root);
-    }
-    let node = root.node;
-    for (let index = 0; index < args.length; index++) {
-        if (isObjectArgAt(objectArgBits, index)) {
-            node = childOf(node, args[index]);
-        }
-    }
-    for (let index = 0; index < args.length; index++) {
-        if (!isObjectArgAt(objectArgBits, index)) {
-            node = childOf(node, args[index]);
-        }
-    }
-
-    if (node.hasResult) {
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the node only holds results of this fn
-        return node.result as TResult;
-    }
-    const result = pickStableResult(root.hasLastResult, root.lastResult, args, fn(...args));
-    root.lastResult = result;
-    root.hasLastResult = true;
-    node.result = result;
-    node.hasResult = true;
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- pickStableResult returns this result or an earlier one of the same fn
-    return result as TResult;
+    const shape = getArgsShape(args);
+    return shape === undefined ? fn(...args) : sharedMultiArg(fn, args, shape);
 }
 
 export default shared;
