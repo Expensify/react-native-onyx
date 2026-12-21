@@ -54,7 +54,7 @@ function filterWithoutCache<TMember, TParams extends readonly unknown[]>(
     return Object.freeze(list);
 }
 
-function doesCachedMemberPass<TMember, TParams extends readonly unknown[]>(state: PredicateState<TMember, TParams>, member: TMember, memberKey: string): boolean {
+function doesMemberPass<TMember, TParams extends readonly unknown[]>(state: PredicateState<TMember, TParams>, member: TMember, memberKey: string): boolean {
     if (typeof member !== 'object' || member === null) {
         return state.predicate(member, memberKey, ...state.params);
     }
@@ -82,7 +82,7 @@ function patchPreviousList<TMember, TParams extends readonly unknown[]>(
         const member = collection[memberKey];
         const index = previous.indexByKey.get(memberKey);
         const wasInList = index !== undefined;
-        const isInList = member !== undefined && doesCachedMemberPass(state, member, memberKey);
+        const isInList = member !== undefined && doesMemberPass(state, member, memberKey);
 
         if (!wasInList && !isInList) {
             continue;
@@ -97,7 +97,7 @@ function patchPreviousList<TMember, TParams extends readonly unknown[]>(
     return list ? {list: Object.freeze(list), indexByKey: previous.indexByKey} : previous;
 }
 
-function isSameList<TMember>(list: readonly TMember[], previous: readonly TMember[]): boolean {
+function hasSameItems<TMember>(list: readonly TMember[], previous: readonly TMember[]): boolean {
     return list.length === previous.length && list.every((member, index) => member === previous[index]);
 }
 
@@ -106,7 +106,7 @@ function filterAllMembers<TMember, TParams extends readonly unknown[]>(state: Pr
     const indexByKey = new Map<string, number>();
     for (const memberKey of Object.keys(collection)) {
         const member = collection[memberKey];
-        if (member === undefined || !doesCachedMemberPass(state, member, memberKey)) {
+        if (member === undefined || !doesMemberPass(state, member, memberKey)) {
             continue;
         }
         indexByKey.set(memberKey, list.length);
@@ -116,13 +116,13 @@ function filterAllMembers<TMember, TParams extends readonly unknown[]>(state: Pr
     if (list.length === 0) {
         return EMPTY_LIST;
     }
-    if (isSameList(list, state.lastList.list)) {
+    if (hasSameItems(list, state.lastList.list)) {
         return state.lastList;
     }
     return {list: Object.freeze(list), indexByKey};
 }
 
-function filterMembers<TMember, TParams extends readonly unknown[]>(
+function filterCollection<TMember, TParams extends readonly unknown[]>(
     collection: OnyxCollection<TMember>,
     predicate: MemberPredicate<TMember, TParams>,
     ...params: TParams
@@ -147,5 +147,5 @@ function filterMembers<TMember, TParams extends readonly unknown[]>(
     return filtered.list;
 }
 
-export default filterMembers;
+export default filterCollection;
 export type {MemberPredicate};

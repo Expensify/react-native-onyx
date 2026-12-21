@@ -8,7 +8,7 @@ type MappedCollection<TResult> = Readonly<Record<string, TResult>>;
 type MemberMapper<TMember, TParams extends readonly unknown[], TResult> = (member: TMember, memberKey: string, ...params: TParams) => TResult | undefined;
 
 type MapperState<TMember, TParams extends readonly unknown[], TResult> = {
-    mapMember: MemberMapper<TMember, TParams, TResult>;
+    mapper: MemberMapper<TMember, TParams, TResult>;
     params: TParams;
     resultsByMember: WeakMap<WeakKey, {memberKey: string; result: TResult | undefined}>;
     outputsBySnapshot: WeakMap<WeakKey, MappedCollection<TResult>>;
@@ -21,15 +21,15 @@ const EMPTY_OUTPUT: MappedCollection<never> = Object.freeze({});
 
 const statesByMapper = new WeakMap<MemberMapper<never, never, unknown>, ParamsCache<readonly unknown[], unknown>>();
 
-function getState<TMember, TParams extends readonly unknown[], TResult>(mapMember: MemberMapper<TMember, TParams, TResult>, params: TParams): MapperState<TMember, TParams, TResult> {
-    let states = statesByMapper.get(mapMember);
+function getState<TMember, TParams extends readonly unknown[], TResult>(mapper: MemberMapper<TMember, TParams, TResult>, params: TParams): MapperState<TMember, TParams, TResult> {
+    let states = statesByMapper.get(mapper);
     if (!states) {
         states = createParamsCache(MAX_PARAMS_PER_MAPPER);
-        statesByMapper.set(mapMember, states);
+        statesByMapper.set(mapper, states);
     }
     let state = states.get(params);
     if (!state) {
-        state = {mapMember, params, resultsByMember: new WeakMap(), outputsBySnapshot: new WeakMap(), lastOutput: EMPTY_OUTPUT} satisfies MapperState<TMember, TParams, TResult>;
+        state = {mapper, params, resultsByMember: new WeakMap(), outputsBySnapshot: new WeakMap(), lastOutput: EMPTY_OUTPUT} satisfies MapperState<TMember, TParams, TResult>;
         states.add(params, state);
     }
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- every state under this mapper was created for it above
@@ -38,7 +38,7 @@ function getState<TMember, TParams extends readonly unknown[], TResult>(mapMembe
 
 function mapWithoutCache<TMember, TParams extends readonly unknown[], TResult>(
     collection: NonNullable<OnyxCollection<TMember>>,
-    mapMember: MemberMapper<TMember, TParams, TResult>,
+    mapper: MemberMapper<TMember, TParams, TResult>,
     params: TParams,
 ): MappedCollection<TResult> {
     const output: Record<string, TResult> = {};
@@ -47,7 +47,7 @@ function mapWithoutCache<TMember, TParams extends readonly unknown[], TResult>(
         if (member === undefined) {
             continue;
         }
-        const result = mapMember(member, memberKey, ...params);
+        const result = mapper(member, memberKey, ...params);
         if (result !== undefined) {
             output[memberKey] = result;
         }
@@ -55,15 +55,15 @@ function mapWithoutCache<TMember, TParams extends readonly unknown[], TResult>(
     return Object.freeze(output);
 }
 
-function mapCachedMember<TMember, TParams extends readonly unknown[], TResult>(state: MapperState<TMember, TParams, TResult>, member: TMember, memberKey: string): TResult | undefined {
+function mapMember<TMember, TParams extends readonly unknown[], TResult>(state: MapperState<TMember, TParams, TResult>, member: TMember, memberKey: string): TResult | undefined {
     if (typeof member !== 'object' || member === null) {
-        return state.mapMember(member, memberKey, ...state.params);
+        return state.mapper(member, memberKey, ...state.params);
     }
     const cached = state.resultsByMember.get(member);
     if (cached?.memberKey === memberKey) {
         return cached.result;
     }
-    const result = state.mapMember(member, memberKey, ...state.params);
+    const result = state.mapper(member, memberKey, ...state.params);
     state.resultsByMember.set(member, {memberKey, result});
     return result;
 }
@@ -81,7 +81,7 @@ function patchPreviousOutput<TMember, TParams extends readonly unknown[], TResul
     let output: Record<string, TResult> | undefined;
     for (const memberKey of changes.changedKeys) {
         const member = collection[memberKey];
-        const result = member === undefined ? undefined : mapCachedMember(state, member, memberKey);
+        const result = member === undefined ? undefined : mapMember(state, member, memberKey);
         const wasInOutput = memberKey in previousOutput;
 
         if (result === undefined) {
@@ -126,7 +126,7 @@ function mapAllMembers<TMember, TParams extends readonly unknown[], TResult>(
         if (member === undefined) {
             continue;
         }
-        const result = mapCachedMember(state, member, memberKey);
+        const result = mapMember(state, member, memberKey);
         if (result !== undefined) {
             output[memberKey] = result;
             outputSize++;
@@ -144,7 +144,7 @@ function mapAllMembers<TMember, TParams extends readonly unknown[], TResult>(
 
 function mapCollection<TMember, TParams extends readonly unknown[], TResult>(
     collection: OnyxCollection<TMember>,
-    mapMember: MemberMapper<TMember, TParams, TResult>,
+    mapper: MemberMapper<TMember, TParams, TResult>,
     ...params: TParams
 ): MappedCollection<TResult> {
     if (!collection) {
@@ -152,13 +152,13 @@ function mapCollection<TMember, TParams extends readonly unknown[], TResult>(
     }
 
     // The cache lookup goes first: Object.isFrozen walks every key of a large collection, so only a miss pays for it
-    const state = getState(mapMember, params);
+    const state = getState(mapper, params);
     const cachedOutput = state.outputsBySnapshot.get(collection);
     if (cachedOutput) {
         return cachedOutput;
     }
     if (!Object.isFrozen(collection)) {
-        return mapWithoutCache(collection, mapMember, params);
+        return mapWithoutCache(collection, mapper, params);
     }
 
     const output = patchPreviousOutput(state, collection) ?? mapAllMembers(state, collection);

@@ -2,7 +2,7 @@ import {act} from '@testing-library/react-native';
 
 import type {OnyxCollection} from '../../lib';
 
-import Onyx, {filterMembers} from '../../lib';
+import Onyx, {filterCollection} from '../../lib';
 import cache from '../../lib/OnyxCache';
 import waitForPromisesToResolve from '../utils/waitForPromisesToResolve';
 
@@ -35,13 +35,13 @@ async function setItems(items: Record<string, Item>) {
 
 const isActive = (item: Item) => item.active;
 
-describe('filterMembers', () => {
+describe('filterCollection', () => {
     it('should list the members that pass, in collection order', async () => {
         // Given three items where the middle one is inactive
         await setItems({[ITEM_1]: {id: 1, active: true}, [ITEM_2]: {id: 2, active: false}, [ITEM_3]: {id: 3, active: true}});
 
         // When the collection is filtered
-        const list = filterMembers(getItems(), isActive);
+        const list = filterCollection(getItems(), isActive);
 
         // Then the active items are listed in order, in a frozen array
         expect(list.map((item) => item.id)).toEqual([1, 3]);
@@ -52,12 +52,12 @@ describe('filterMembers', () => {
         // Given a filtered collection of three items
         await setItems({[ITEM_1]: {id: 1, active: true}, [ITEM_2]: {id: 2, active: true}, [ITEM_3]: {id: 3, active: true}});
         const predicate = jest.fn(isActive);
-        filterMembers(getItems(), predicate);
+        filterCollection(getItems(), predicate);
         predicate.mockClear();
 
         // When one listed item changes
         await act(async () => Onyx.merge(ITEM_2, {id: 20}));
-        const list = filterMembers(getItems(), predicate);
+        const list = filterCollection(getItems(), predicate);
 
         // Then only that item was checked, and the list holds its new version in the same place
         expect(predicate).toHaveBeenCalledTimes(1);
@@ -69,8 +69,8 @@ describe('filterMembers', () => {
         await setItems({[ITEM_1]: {id: 1, active: true}});
 
         // When two callers filter it
-        const first = filterMembers(getItems(), isActive);
-        const second = filterMembers(getItems(), isActive);
+        const first = filterCollection(getItems(), isActive);
+        const second = filterCollection(getItems(), isActive);
 
         // Then they get the same array
         expect(second).toBe(first);
@@ -79,11 +79,11 @@ describe('filterMembers', () => {
     it('should return the previous array when a member outside the list changes', async () => {
         // Given a list that leaves out item 2
         await setItems({[ITEM_1]: {id: 1, active: true}, [ITEM_2]: {id: 2, active: false}});
-        const before = filterMembers(getItems(), isActive);
+        const before = filterCollection(getItems(), isActive);
 
         // When item 2 changes but stays inactive
         await act(async () => Onyx.merge(ITEM_2, {id: 20}));
-        const after = filterMembers(getItems(), isActive);
+        const after = filterCollection(getItems(), isActive);
 
         // Then the list keeps its reference
         expect(after).toBe(before);
@@ -92,11 +92,11 @@ describe('filterMembers', () => {
     it('should keep collection order when a member starts passing', async () => {
         // Given a list that leaves out the middle item
         await setItems({[ITEM_1]: {id: 1, active: true}, [ITEM_2]: {id: 2, active: false}, [ITEM_3]: {id: 3, active: true}});
-        filterMembers(getItems(), isActive);
+        filterCollection(getItems(), isActive);
 
         // When the middle item becomes active
         await act(async () => Onyx.merge(ITEM_2, {active: true}));
-        const list = filterMembers(getItems(), isActive);
+        const list = filterCollection(getItems(), isActive);
 
         // Then it is listed between the other two
         expect(list.map((item) => item.id)).toEqual([1, 2, 3]);
@@ -105,12 +105,12 @@ describe('filterMembers', () => {
     it('should drop a member that stops passing or is removed', async () => {
         // Given three listed items
         await setItems({[ITEM_1]: {id: 1, active: true}, [ITEM_2]: {id: 2, active: true}, [ITEM_3]: {id: 3, active: true}});
-        filterMembers(getItems(), isActive);
+        filterCollection(getItems(), isActive);
 
         // When one item becomes inactive and another is removed
         await act(async () => Onyx.merge(ITEM_1, {active: false}));
         await act(async () => Onyx.set(ITEM_3, null));
-        const list = filterMembers(getItems(), isActive);
+        const list = filterCollection(getItems(), isActive);
 
         // Then only the remaining active item is listed
         expect(list.map((item) => item.id)).toEqual([2]);
@@ -119,14 +119,14 @@ describe('filterMembers', () => {
     it('should follow collection order when a member is removed and added again before the next read', async () => {
         // Given three listed items
         await setItems({[ITEM_1]: {id: 1, active: true}, [ITEM_2]: {id: 2, active: true}, [ITEM_3]: {id: 3, active: true}});
-        filterMembers(getItems(), isActive);
+        filterCollection(getItems(), isActive);
 
         // When the first item is removed and set again in the same tick, which moves it to the end of the collection
         await act(async () => {
             Onyx.set(ITEM_1, null);
             await Onyx.set(ITEM_1, {id: 1, active: true});
         });
-        const list = filterMembers(getItems(), isActive);
+        const list = filterCollection(getItems(), isActive);
 
         // Then the list has the collection's new order, as a first call on this snapshot would give
         expect(list.map((item) => item.id)).toEqual([2, 3, 1]);
@@ -138,8 +138,8 @@ describe('filterMembers', () => {
         const isOwnedBy = (item: Item, memberKey: string, owner: string) => item.owner === owner;
 
         // When the same predicate runs with each owner
-        const ownedByA = filterMembers(getItems(), isOwnedBy, 'a');
-        const ownedByB = filterMembers(getItems(), isOwnedBy, 'b');
+        const ownedByA = filterCollection(getItems(), isOwnedBy, 'a');
+        const ownedByB = filterCollection(getItems(), isOwnedBy, 'b');
 
         // Then each owner gets its own list
         expect(ownedByA.map((item) => item.id)).toEqual([1]);
@@ -152,8 +152,8 @@ describe('filterMembers', () => {
         const predicate = jest.fn(isActive);
 
         // When it is filtered twice
-        filterMembers(items, predicate);
-        filterMembers(items, predicate);
+        filterCollection(items, predicate);
+        filterCollection(items, predicate);
 
         // Then nothing was cached
         expect(predicate).toHaveBeenCalledTimes(2);
@@ -164,7 +164,7 @@ describe('filterMembers', () => {
         const items: Record<string, Item> = {[ITEM_1]: {id: 1, active: true}};
 
         // When it is filtered
-        const list = filterMembers(items, isActive);
+        const list = filterCollection(items, isActive);
 
         // Then the array is frozen like the cached ones, so no caller can change a list that others may hold
         expect(Object.isFrozen(list)).toBe(true);
@@ -175,8 +175,8 @@ describe('filterMembers', () => {
         await setItems({[ITEM_1]: {id: 1, active: false}});
 
         // When the collection is missing and when nothing passes
-        const fromMissing = filterMembers(undefined, isActive);
-        const fromFiltered = filterMembers(getItems(), isActive);
+        const fromMissing = filterCollection(undefined, isActive);
+        const fromFiltered = filterCollection(getItems(), isActive);
 
         // Then both give the same frozen empty array
         expect(fromMissing).toBe(fromFiltered);

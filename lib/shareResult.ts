@@ -71,7 +71,7 @@ function keepLastResultIfEqual(lastResult: unknown, args: readonly unknown[], re
     return !isPassedThroughArg && isShallowEqual(result, lastResult) ? lastResult : result;
 }
 
-function sharedSingleArg<TArgs extends readonly unknown[], TResult>(fn: (...args: TArgs) => TResult, args: TArgs, key: WeakKey): TResult {
+function shareResultSingleArg<TArgs extends readonly unknown[], TResult>(fn: (...args: TArgs) => TResult, args: TArgs, key: WeakKey): TResult {
     let cache = singleArgCaches.get(fn);
     if (!cache) {
         cache = {results: new WeakMap(), lastKey: undefined, lastResult: undefined};
@@ -128,7 +128,7 @@ function getMultiArgCache(fn: SharedFunction, shape: number): MultiArgCache {
     return cache;
 }
 
-function childByReference(node: ArgsTrieNode, key: WeakKey): ArgsTrieNode {
+function getOrCreateChildByReference(node: ArgsTrieNode, key: WeakKey): ArgsTrieNode {
     let child = node.byReference.get(key);
     if (!child) {
         child = createNode();
@@ -137,7 +137,7 @@ function childByReference(node: ArgsTrieNode, key: WeakKey): ArgsTrieNode {
     return child;
 }
 
-function childByValue(node: ArgsTrieNode, value: unknown): ArgsTrieNode {
+function getOrCreateChildByValue(node: ArgsTrieNode, value: unknown): ArgsTrieNode {
     let child = node.byValue.get(value);
     if (!child) {
         child = createNode();
@@ -146,25 +146,25 @@ function childByValue(node: ArgsTrieNode, value: unknown): ArgsTrieNode {
     return child;
 }
 
-function findNode(root: ArgsTrieNode, args: readonly unknown[]): ArgsTrieNode {
+function getOrCreateNode(root: ArgsTrieNode, args: readonly unknown[]): ArgsTrieNode {
     let node = root;
     for (const arg of args) {
         const key = toReferenceKey(arg);
         if (key) {
-            node = childByReference(node, key);
+            node = getOrCreateChildByReference(node, key);
         }
     }
     for (const arg of args) {
         if (toReferenceKey(arg) === undefined) {
-            node = childByValue(node, arg);
+            node = getOrCreateChildByValue(node, arg);
         }
     }
     return node;
 }
 
-function sharedMultiArg<TArgs extends readonly unknown[], TResult>(fn: (...args: TArgs) => TResult, args: TArgs, shape: number): TResult {
+function shareResultMultiArg<TArgs extends readonly unknown[], TResult>(fn: (...args: TArgs) => TResult, args: TArgs, shape: number): TResult {
     const cache = getMultiArgCache(fn, shape);
-    const node = findNode(cache.root, args);
+    const node = getOrCreateNode(cache.root, args);
 
     if (!node.hasResult) {
         node.result = keepLastResultIfEqual(cache.lastResult, args, fn(...args));
@@ -175,14 +175,14 @@ function sharedMultiArg<TArgs extends readonly unknown[], TResult>(fn: (...args:
     return node.result as TResult;
 }
 
-function shared<TArgs extends readonly unknown[], TResult>(fn: (...args: TArgs) => TResult, ...args: TArgs): TResult {
+function shareResult<TArgs extends readonly unknown[], TResult>(fn: (...args: TArgs) => TResult, ...args: TArgs): TResult {
     if (args.length === 1) {
         const key = toReferenceKey(args[0]);
-        return key ? sharedSingleArg(fn, args, key) : fn(...args);
+        return key ? shareResultSingleArg(fn, args, key) : fn(...args);
     }
 
     const shape = getArgsShape(args);
-    return shape === undefined ? fn(...args) : sharedMultiArg(fn, args, shape);
+    return shape === undefined ? fn(...args) : shareResultMultiArg(fn, args, shape);
 }
 
-export default shared;
+export default shareResult;
