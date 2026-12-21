@@ -596,4 +596,46 @@ describe('Onyx.update atomicity', () => {
         expect(cache.get(REPORT_2)).toBeUndefined();
         expect(await Storage.getItem(REPORT_2)).toBeNull();
     });
+
+    it('should apply an Onyx.merge called after an update that waits for a pending clear on top of it when it joins an earlier merge of the key', async () => {
+        // Given a snapshot holding a report, and an Onyx.clear that keeps the snapshot still running
+        await Onyx.set(REPORT_1, {value: 0});
+        await Onyx.set(SNAPSHOT_1, {search: {count: 1}, data: {[REPORT_1]: {value: 0}}});
+        await waitForPromisesToResolve();
+        const clearPromise = Onyx.clear([SNAPSHOT_1]);
+
+        // When the snapshot is merged, an update that waits for the clear sets the report, and the snapshot is merged again a microtask later
+        const earlierMerge = Onyx.merge(SNAPSHOT_1, {data: {[REPORT_1]: {value: 'earlier merge'}}});
+        const updatePromise = Onyx.update([{onyxMethod: Onyx.METHOD.SET, key: REPORT_1, value: {value: 'update'}}] as Array<OnyxUpdate<OnyxKey>>);
+        await Promise.resolve();
+        const laterMerge = Onyx.merge(SNAPSHOT_1, {data: {[REPORT_1]: {value: 'later merge'}}});
+        await Promise.all([clearPromise, earlierMerge, updatePromise, laterMerge]);
+        await waitForPromisesToResolve();
+
+        // Then the later merge wins over the snapshot data the update synced, because it was called after the update
+        expect(cache.get(SNAPSHOT_1)).toEqual({search: {count: 1}, data: {[REPORT_1]: {value: 'later merge'}}});
+    });
+
+    it('should drop the writes of an update that waits for a pending clear when an Onyx.clear called after it resets their keys', async () => {
+        // Given a snapshot holding a report, and an Onyx.clear that keeps the snapshot still running
+        await Onyx.set(REPORT_1, {value: 0});
+        await Onyx.set(SNAPSHOT_1, {search: {count: 1}, data: {[REPORT_1]: {value: 0}}});
+        await waitForPromisesToResolve();
+        const firstClear = Onyx.clear([SNAPSHOT_1]);
+
+        // When an update that sets the report and merges the snapshot waits for that clear, and a full clear starts as soon as the first one ends
+        const secondClear = firstClear.then(() => Onyx.clear());
+        const updatePromise = Onyx.update([
+            {onyxMethod: Onyx.METHOD.SET, key: REPORT_1, value: {value: 'update'}},
+            {onyxMethod: Onyx.METHOD.MERGE, key: SNAPSHOT_1, value: {data: {[REPORT_1]: {value: 'update'}}}},
+        ] as Array<OnyxUpdate<OnyxKey>>);
+        await Promise.all([firstClear, secondClear, updatePromise]);
+        await waitForPromisesToResolve();
+
+        // Then the full clear removes both keys for good, because the update was called before it, so the snapshot does not come back as data without its search info
+        expect(cache.get(SNAPSHOT_1)).toBeUndefined();
+        expect(cache.get(REPORT_1)).toBeUndefined();
+        expect(await Storage.getItem(SNAPSHOT_1)).toBeNull();
+        expect(await Storage.getItem(REPORT_1)).toBeNull();
+    });
 });

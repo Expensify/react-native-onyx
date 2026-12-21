@@ -278,6 +278,23 @@ function afterDelayedUpdates(write: () => Promise<void>): Promise<void> {
     return OnyxUtils.getLastDelayedUpdate() ? OnyxUtils.scheduleUpdate(undefined, write) : write();
 }
 
+const delayedUpdateAtMergeQueueStart = new WeakMap<Array<OnyxValue<OnyxKey>>, Promise<void> | undefined>();
+
+const clearResetsOfWaitingWrites = new Set<OnyxKey[][]>();
+
+/**
+ * Records every `Onyx.clear` that runs while a write is waiting. `wasReset(key)` tells whether one of them reset `key`
+ * instead of preserving it, so the waiting write can be dropped. Call `stop` once the write runs.
+ */
+function trackClearResets(): {wasReset: (key: OnyxKey) => boolean; stop: () => void} {
+    const preservedKeysOfResets: OnyxKey[][] = [];
+    clearResetsOfWaitingWrites.add(preservedKeysOfResets);
+    return {
+        wasReset: (key) => preservedKeysOfResets.some((keysToPreserve) => !keysToPreserve.some((preserveKey) => OnyxKeys.isKeyMatch(preserveKey, key))),
+        stop: () => clearResetsOfWaitingWrites.delete(preservedKeysOfResets),
+    };
+}
+
 /**
  * Write a value to our store with the given key
  *
@@ -421,8 +438,16 @@ function merge<TKey extends OnyxKey>(key: TKey, changes: OnyxMergeInput<TKey>): 
             // existing value to prevent a race condition. Using the initial value from storage in subsequent
             // merge attempts will lead to an incorrect final merged value.
             if (mergeQueue[key]) {
-                mergeQueue[key].push(changes);
-                return mergeQueuePromise[key];
+                if (delayedUpdateAtMergeQueueStart.get(mergeQueue[key]) === OnyxUtils.getLastDelayedUpdate()) {
+                    mergeQueue[key].push(changes);
+                    return mergeQueuePromise[key];
+                }
+
+                const clearResets = trackClearResets();
+                return OnyxUtils.scheduleUpdate(undefined, () => {
+                    clearResets.stop();
+                    return clearResets.wasReset(key) ? Promise.resolve() : OnyxUtils.preservePendingMerges(() => mergeInUpdate(key, [changes]));
+                });
             }
             const queuedChanges: Array<OnyxValue<OnyxKey>> = [changes];
             mergeQueue[key] = queuedChanges;
@@ -468,6 +493,7 @@ function merge<TKey extends OnyxKey>(key: TKey, changes: OnyxMergeInput<TKey>): 
                 const mergeBase = pendingClear ? pendingClear.then(readMergeBase) : Promise.resolve(readMergeBase());
                 mergeQueuePromise[key] = mergeBase.then(applyQueuedChanges);
             }
+            delayedUpdateAtMergeQueueStart.set(queuedChanges, OnyxUtils.getLastDelayedUpdate());
 
             return mergeQueuePromise[key];
         }),
@@ -546,6 +572,7 @@ function clearInternal(keysToPreserve: OnyxKey[], deferNotifications: boolean): 
     const clearPromise = PendingWrites.trackPendingGlobalWrite(
         OnyxUtils.afterInit(() => {
             const pendingMergeEntries = OnyxUtils.getPendingMergeEntries(keysToPreserve);
+            const waitingWrites = [...clearResetsOfWaitingWrites];
             const defaultKeyStates = OnyxUtils.getDefaultKeyStates();
             const initialKeys = Object.keys(defaultKeyStates);
 
@@ -576,6 +603,9 @@ function clearInternal(keysToPreserve: OnyxKey[], deferNotifications: boolean): 
                     };
 
                     OnyxUtils.cancelPendingMerges(pendingMergeEntries);
+                    for (const preservedKeysOfResets of waitingWrites) {
+                        preservedKeysOfResets.push(keysToPreserve);
+                    }
 
                     // The only keys that should not be cleared are:
                     // 1. Anything specifically passed in keysToPreserve (because some keys like language preferences, offline
@@ -795,8 +825,16 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
                 }
             };
 
+            const clearResets = trackClearResets();
+
             const applyUpdate = (): Promise<void> => {
                 try {
+                    for (const key of Object.keys(updateQueue)) {
+                        if (clearResets.wasReset(key)) {
+                            delete updateQueue[key];
+                        }
+                    }
+
                     const persistedKeys = cache.getAllKeys();
 
                     const mergeCollectionWrites: Array<() => Promise<void>> = [];
@@ -918,7 +956,9 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
             // The update applies a microtask after the call, as it always has, so code running right after
             // `Onyx.update()` still reads the values from before it. An `Onyx.merge` called earlier has its own
             // microtask scheduled first, so it lands before the update.
-            return OnyxUtils.scheduleUpdate(preparation, applyUpdate);
+            const scheduledUpdate = OnyxUtils.scheduleUpdate(preparation, applyUpdate);
+            scheduledUpdate.then(clearResets.stop, clearResets.stop);
+            return scheduledUpdate;
         }),
     );
 }
