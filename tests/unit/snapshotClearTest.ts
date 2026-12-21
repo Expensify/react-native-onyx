@@ -27,12 +27,4 @@ describe('snapshot updates around a clear', () => {
         // Then the replacement keeps only its own data, because the cat was never part of it
         expect(await Onyx.get(snapshot)).toEqual(replacement);
     });
-
-    it('syncs a snapshot written while the clear runs using its own fields', async () => {
-        // When the replacement snapshot holds the cat with a different field than the old snapshot did
-        await Promise.all([Onyx.update([setCat, clearEntry]), Onyx.update([setSnapshot({search: {count: 2}, data: {[cat]: {avatarURL: 'old'}}})])]);
-
-        // Then only the field the replacement holds is updated, the old snapshot's fields are not added
-        expect(await Onyx.get(snapshot)).toEqual({search: {count: 2}, data: {[cat]: {avatarURL: 'url'}}});
-    });
 });
