@@ -4,6 +4,7 @@ import DevTools from './DevTools';
 import * as Logger from './Logger';
 import type Onyx from './Onyx';
 import cache, {TASK} from './OnyxCache';
+import OnyxIndexes from './OnyxIndexes';
 import OnyxKeys from './OnyxKeys';
 import PendingWrites from './PendingWrites';
 import RamOnlySync from './RamOnlySync';
@@ -217,6 +218,9 @@ function initStoreValues(keys: DeepRecord<string, OnyxKey>, initialKeyStates: Pa
         acc.add(val);
         return acc;
     }, new Set<OnyxKey>());
+    for (const indexKey of OnyxIndexes.getIndexKeys()) {
+        collectionKeySet.add(indexKey);
+    }
 
     // Set our default key states to use when initializing and clearing Onyx data
     defaultKeyStates = initialKeyStates;
@@ -538,6 +542,26 @@ function notifyKey<TKey extends OnyxKey>(key: TKey, value: OnyxValue<TKey>): voi
         cache.removeLastAccessedKey(key);
     }
     onyxSubscriptionManager.notifyKey(key);
+    notifyIndexes();
+}
+
+/** Notifies the subscribers of every index group whose membership changed. Index groups never leave this tab. */
+function notifyIndexes(): void {
+    // A build from scratch waits for the first read of the index, so a write elsewhere does not trigger it.
+    if (OnyxIndexes.hasPendingMemberChanges()) {
+        cache.flushIndexes();
+    }
+    const changedGroupKeys = OnyxIndexes.takeChangedGroupKeys();
+    if (!changedGroupKeys) {
+        return;
+    }
+    for (const [indexKey, groupMemberKeys] of changedGroupKeys) {
+        const partial: Record<OnyxKey, unknown> = {};
+        for (const groupMemberKey of groupMemberKeys) {
+            partial[groupMemberKey] = cache.get(groupMemberKey);
+        }
+        onyxSubscriptionManager.notifyCollection(indexKey, partial);
+    }
 }
 
 /**
@@ -561,6 +585,7 @@ function notifyCollection<TKey extends CollectionKeyBase>(
         }
     }
     onyxSubscriptionManager.notifyCollection(collectionKey, partialCollection, partialPreviousCollection);
+    notifyIndexes();
 }
 
 /**

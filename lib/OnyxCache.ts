@@ -4,6 +4,7 @@ import type {ValueOf} from 'type-fest';
 import utils from './utils';
 import type {FastMergeOptions} from './utils';
 import type {CollectionKeyBase, KeyValueMapping, NonUndefined, OnyxCollection, OnyxKey, OnyxValue} from './types';
+import OnyxIndexes from './OnyxIndexes';
 import OnyxKeys from './OnyxKeys';
 import * as Logger from './Logger';
 import Storage from './storage';
@@ -117,6 +118,7 @@ class OnyxCache {
             'getCollectionData',
             'getState',
             'resetCacheMissReports',
+            'flushIndexes',
         );
     }
 
@@ -189,7 +191,16 @@ class OnyxCache {
 
     /** Get a cached value from storage */
     get(key: OnyxKey): OnyxValue<OnyxKey> {
-        return this.storageMap[key];
+        const value = this.storageMap[key];
+        if (value !== undefined || !OnyxIndexes.hasIndexes()) {
+            return value;
+        }
+
+        // Index groups live outside the storage map, so only a miss can be one.
+        if (OnyxIndexes.hasPendingChanges() && OnyxIndexes.isIndexKey(key)) {
+            this.flushIndexes();
+        }
+        return OnyxIndexes.getGroup(key);
     }
 
     /**
@@ -210,7 +221,7 @@ class OnyxCache {
             delete this.storageMap[key];
 
             if (collectionKey && oldValue !== undefined) {
-                this.dirtyCollections.add(collectionKey);
+                this.markCollectionMemberChanged(collectionKey, key, oldValue);
             }
             return undefined;
         }
@@ -218,19 +229,40 @@ class OnyxCache {
         this.storageMap[key] = value;
 
         if (collectionKey && oldValue !== value) {
-            this.dirtyCollections.add(collectionKey);
+            this.markCollectionMemberChanged(collectionKey, key, oldValue);
         }
 
         return value;
     }
 
+    private markCollectionMemberChanged(collectionKey: OnyxKey, key: OnyxKey, previousValue: unknown): void {
+        this.dirtyCollections.add(collectionKey);
+        this.markIndexSourceChanged(collectionKey, key, previousValue);
+    }
+
+    private markIndexSourceChanged(collectionKey: OnyxKey, key: OnyxKey, previousValue: unknown): void {
+        if (!OnyxIndexes.isSourceCollection(collectionKey)) {
+            return;
+        }
+        OnyxIndexes.markSourceKeyChanged(collectionKey, key, previousValue);
+    }
+
+    /** Brings every index up to date with the source members written since the last flush. */
+    flushIndexes(): void {
+        OnyxIndexes.flush(
+            (key) => this.storageMap[key],
+            (collectionKey) => OnyxKeys.getMembersOfCollection(collectionKey),
+        );
+    }
+
     /** Forget the cached value for the given key */
     drop(key: OnyxKey): void {
+        const oldValue = this.storageMap[key];
         delete this.storageMap[key];
 
         const collectionKey = OnyxKeys.getCollectionKey(key);
         if (collectionKey) {
-            this.dirtyCollections.add(collectionKey);
+            this.markCollectionMemberChanged(collectionKey, key, oldValue);
         }
 
         // If this is a collection key, clear its snapshot
@@ -313,6 +345,7 @@ class OnyxCache {
         // Mark affected collections as dirty — snapshots will be lazily rebuilt on next read
         for (const collectionKey of affectedCollections) {
             this.dirtyCollections.add(collectionKey);
+            OnyxIndexes.markCollectionForRebuild(collectionKey);
         }
     }
 
@@ -343,10 +376,12 @@ class OnyxCache {
 
             if (value === null) {
                 this.addNullishStorageKey(key);
+                const removedValue = this.storageMap[key];
                 delete this.storageMap[key];
 
                 if (collectionKey) {
                     affectedCollections.add(collectionKey);
+                    this.markIndexSourceChanged(collectionKey, key, removedValue);
                 }
             } else {
                 this.forgetEmptyMarks(key);
@@ -365,6 +400,7 @@ class OnyxCache {
 
                 if (collectionKey) {
                     affectedCollections.add(collectionKey);
+                    this.markIndexSourceChanged(collectionKey, key, existing);
                 }
             }
         }
@@ -587,6 +623,10 @@ class OnyxCache {
      * Lazily rebuilds the snapshot if the collection was modified since the last read.
      */
     getCollectionData(collectionKey: OnyxKey): OnyxCollection<KeyValueMapping[OnyxKey]> | undefined {
+        if (OnyxIndexes.hasIndexes() && OnyxIndexes.isIndexCollection(collectionKey)) {
+            this.flushIndexes();
+            return OnyxIndexes.getSnapshot(collectionKey) ?? FROZEN_EMPTY_COLLECTION;
+        }
         if (this.dirtyCollections.has(collectionKey)) {
             this.rebuildCollectionSnapshot(collectionKey);
             this.dirtyCollections.delete(collectionKey);
