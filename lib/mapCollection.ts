@@ -74,7 +74,7 @@ function patchPreviousOutput<TMember, TParams extends readonly unknown[], TResul
 ): MappedCollection<TResult> | undefined {
     const changes = cache.getCollectionSnapshotChanges(collection);
     const previousOutput = changes ? state.outputsBySnapshot.get(changes.previous) : undefined;
-    if (!changes || !previousOutput) {
+    if (!changes?.isOrderKept || !previousOutput) {
         return undefined;
     }
 
@@ -106,17 +106,13 @@ function patchPreviousOutput<TMember, TParams extends readonly unknown[], TResul
     return output ? Object.freeze(output) : previousOutput;
 }
 
-function hasSameEntries<TResult>(output: Record<string, TResult>, outputSize: number, previous: MappedCollection<TResult>): boolean {
+function hasSameEntries<TResult>(output: Record<string, TResult>, previous: MappedCollection<TResult>): boolean {
+    const keys = Object.keys(output);
     const previousKeys = Object.keys(previous);
-    if (previousKeys.length !== outputSize) {
+    if (keys.length !== previousKeys.length) {
         return false;
     }
-    for (const key of previousKeys) {
-        if (!(key in output) || !Object.is(output[key], previous[key])) {
-            return false;
-        }
-    }
-    return true;
+    return keys.every((key, index) => key === previousKeys[index] && Object.is(output[key], previous[key]));
 }
 
 function mapAllMembers<TMember, TParams extends readonly unknown[], TResult>(
@@ -140,7 +136,7 @@ function mapAllMembers<TMember, TParams extends readonly unknown[], TResult>(
     if (outputSize === 0) {
         return EMPTY_OUTPUT;
     }
-    if (hasSameEntries(output, outputSize, state.lastOutput)) {
+    if (hasSameEntries(output, state.lastOutput)) {
         return state.lastOutput;
     }
     return Object.freeze(output);

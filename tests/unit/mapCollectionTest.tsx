@@ -150,6 +150,24 @@ describe('mapCollection', () => {
         expect(Object.keys(output)).toEqual([ITEM_1, ITEM_2, ITEM_3]);
     });
 
+    it('should follow collection order when a member is removed and added again before the next read', async () => {
+        // Given three mapped items
+        await setItems({[ITEM_1]: {id: 1, active: true}, [ITEM_2]: {id: 2, active: true}, [ITEM_3]: {id: 3, active: true}});
+        const itemID = (item: Item) => item.id;
+        mapCollection(getItems(), itemID);
+
+        // When the first item is removed and set again in the same tick, which moves it to the end of the collection
+        await act(async () => {
+            Onyx.set(ITEM_1, null);
+            await Onyx.set(ITEM_1, {id: 1, active: true});
+        });
+        const output = mapCollection(getItems(), itemID);
+
+        // Then the output has the collection's new order, as a first call on this snapshot would give
+        expect(Object.keys(output)).toEqual(Object.keys(getItems() ?? {}));
+        expect(Object.keys(output)).toEqual([ITEM_2, ITEM_3, ITEM_1]);
+    });
+
     it('should map a collection that is not frozen in full on every call', () => {
         // Given a plain object that its owner can still change
         const items: Record<string, Item> = {[ITEM_1]: {id: 1, active: true}};

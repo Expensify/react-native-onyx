@@ -21,6 +21,7 @@ const FROZEN_EMPTY_COLLECTION: Readonly<NonUndefined<OnyxCollection<KeyValueMapp
 type CollectionSnapshotChanges = {
     previous: CollectionSnapshot;
     changedKeys: readonly OnyxKey[];
+    isOrderKept: boolean;
 };
 
 /**
@@ -86,6 +87,8 @@ class OnyxCache {
 
     private collectionSnapshotChanges: WeakMap<CollectionSnapshot, CollectionSnapshotChanges>;
 
+    private reorderedCollections: Set<OnyxKey>;
+
     constructor() {
         this.storageKeys = new Set();
         this.nullishStorageKeys = new Set();
@@ -96,6 +99,7 @@ class OnyxCache {
         this.dirtyCollections = new Set();
         this.collectionSnapshotSizes = new Map();
         this.collectionSnapshotChanges = new WeakMap();
+        this.reorderedCollections = new Set();
 
         // bind all public methods to prevent problems with `this`
         bindAll(
@@ -243,6 +247,7 @@ class OnyxCache {
         const collectionKey = OnyxKeys.getCollectionKey(key);
         if (collectionKey) {
             this.dirtyCollections.add(collectionKey);
+            this.reorderedCollections.add(collectionKey);
         }
 
         // If this is a collection key, clear its snapshot
@@ -535,6 +540,8 @@ class OnyxCache {
         const changedKeys: OnyxKey[] = [];
         let memberCount = 0;
         let keptPreviousMemberCount = 0;
+        let hasNewMember = false;
+        let isOrderKept = !this.reorderedCollections.has(collectionKey);
 
         // Use the indexed forward lookup for O(collectionMembers) iteration.
         // Falls back to scanning all storageKeys if the index isn't populated yet.
@@ -558,8 +565,13 @@ class OnyxCache {
             memberCount++;
 
             const previousVal = previousSnapshot?.[key];
-            if (previousVal !== undefined) {
+            if (previousVal === undefined) {
+                hasNewMember = true;
+            } else {
                 keptPreviousMemberCount++;
+                if (hasNewMember) {
+                    isOrderKept = false;
+                }
             }
             if (previousVal !== val) {
                 changedKeys.push(key);
@@ -590,12 +602,13 @@ class OnyxCache {
 
         this.collectionSnapshots.set(collectionKey, snapshot);
         this.collectionSnapshotSizes.set(collectionKey, memberCount);
+        this.reorderedCollections.delete(collectionKey);
 
         if (previousSnapshot && previousSnapshot !== FROZEN_EMPTY_COLLECTION) {
             this.collectionSnapshotChanges.delete(previousSnapshot);
         }
         if (previousSnapshot && snapshot !== FROZEN_EMPTY_COLLECTION) {
-            this.collectionSnapshotChanges.set(snapshot, {previous: previousSnapshot, changedKeys});
+            this.collectionSnapshotChanges.set(snapshot, {previous: previousSnapshot, changedKeys, isOrderKept});
         }
     }
 

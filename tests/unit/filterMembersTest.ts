@@ -116,6 +116,22 @@ describe('filterMembers', () => {
         expect(list.map((item) => item.id)).toEqual([2]);
     });
 
+    it('should follow collection order when a member is removed and added again before the next read', async () => {
+        // Given three listed items
+        await setItems({[ITEM_1]: {id: 1, active: true}, [ITEM_2]: {id: 2, active: true}, [ITEM_3]: {id: 3, active: true}});
+        filterMembers(getItems(), isActive);
+
+        // When the first item is removed and set again in the same tick, which moves it to the end of the collection
+        await act(async () => {
+            Onyx.set(ITEM_1, null);
+            await Onyx.set(ITEM_1, {id: 1, active: true});
+        });
+        const list = filterMembers(getItems(), isActive);
+
+        // Then the list has the collection's new order, as a first call on this snapshot would give
+        expect(list.map((item) => item.id)).toEqual([2, 3, 1]);
+    });
+
     it('should keep separate lists for different params', async () => {
         // Given items owned by two users
         await setItems({[ITEM_1]: {id: 1, active: true, owner: 'a'}, [ITEM_2]: {id: 2, active: true, owner: 'b'}});
@@ -141,6 +157,17 @@ describe('filterMembers', () => {
 
         // Then nothing was cached
         expect(predicate).toHaveBeenCalledTimes(2);
+    });
+
+    it('should return a frozen array for a collection that is not frozen', () => {
+        // Given a plain object that its owner can still change
+        const items: Record<string, Item> = {[ITEM_1]: {id: 1, active: true}};
+
+        // When it is filtered
+        const list = filterMembers(items, isActive);
+
+        // Then the array is frozen like the cached ones, so no caller can change a list that others may hold
+        expect(Object.isFrozen(list)).toBe(true);
     });
 
     it('should return one frozen empty array for a missing or fully filtered collection', async () => {

@@ -226,7 +226,7 @@ const cardCount = useOnyxState((state) => shared(countCards, state[ONYXKEYS.CARD
 * Every caller that passes the same collection snapshot, function and params gets the same output. After a write, `filterMembers` and `mapCollection` run the function again only for the members whose reference changed, and the output keeps its reference when its entries did not change. `shared` keeps its previous result when a new one holds the same references.
 * Pass a function defined at module level. The cache is keyed by the function, so an inline arrow function shares nothing. The function must be pure: anything it reads besides its arguments is not part of the cache key.
 * Pass values shared by many callers, such as the current user's email, as params. Only a few params tuples are kept per function. Pick per-row values from the shared output instead.
-* Results are released with the snapshots they were computed from, so there is nothing to clear on sign-out. A collection that is not frozen is computed in full on every call, since its owner can still change it.
+* Results are released with the snapshots they were computed from. Each function also keeps its most recent result for each params tuple until it is called again with those params. A collection that is not frozen is computed in full on every call, since its owner can still change it.
 
 ### Dependent Onyx Keys and useOnyx()
 Some components need to subscribe to multiple Onyx keys at once and sometimes, one key might rely on the data from another key. This is similar to a JOIN in SQL.

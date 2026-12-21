@@ -51,7 +51,7 @@ function filterWithoutCache<TMember, TParams extends readonly unknown[]>(
             list.push(member);
         }
     }
-    return list;
+    return Object.freeze(list);
 }
 
 function doesCachedMemberPass<TMember, TParams extends readonly unknown[]>(state: PredicateState<TMember, TParams>, member: TMember, memberKey: string): boolean {
@@ -73,7 +73,7 @@ function patchPreviousList<TMember, TParams extends readonly unknown[]>(
 ): FilteredList<TMember> | undefined {
     const changes = cache.getCollectionSnapshotChanges(collection);
     const previous = changes ? state.listsBySnapshot.get(changes.previous) : undefined;
-    if (!changes || !previous) {
+    if (!changes?.isOrderKept || !previous) {
         return undefined;
     }
 
