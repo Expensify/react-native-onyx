@@ -980,111 +980,6 @@ function isValidNonEmptyCollectionForMerge<TKey extends CollectionKeyBase>(colle
     return typeof collection === 'object' && !Array.isArray(collection) && !utils.isEmptyObject(collection);
 }
 
-type SnapshotSourceEntry = {onyxMethod: OnyxMethod; key: unknown; value?: unknown};
-
-/**
- * Builds the `data` delta that keeps one cached snapshot in sync with an update's entries.
- */
-function getSnapshotDataUpdate(snapshotCollectionKey: OnyxKey, snapshotEntryValue: unknown, flattenedData: SnapshotSourceEntry[]): Record<string, unknown> {
-    const updatedData: Record<string, unknown> = {};
-
-    for (const {key, value, onyxMethod} of flattenedData) {
-        if (typeof key !== 'string') {
-            // clear entries legitimately carry no key, and malformed multiset payloads are already logged by update() itself
-            if (onyxMethod !== METHOD.CLEAR && onyxMethod !== METHOD.MULTI_SET) {
-                Logger.logHmmm(`Invalid ${typeof key} key (method: ${onyxMethod}, key: ${String(key).slice(0, 50)}) provided in Onyx update. Skipping snapshot update for this entry.`);
-            }
-            continue;
-        }
-
-        // snapshots are normal keys so we want to skip update if they are written to Onyx
-        if (OnyxKeys.isCollectionMemberKey(snapshotCollectionKey, key)) {
-            continue;
-        }
-
-        if (!snapshotEntryValue || typeof snapshotEntryValue !== 'object' || !('data' in snapshotEntryValue)) {
-            continue;
-        }
-
-        const snapshotData = snapshotEntryValue.data;
-        if (!snapshotData || !snapshotData[key]) {
-            continue;
-        }
-
-        if (Array.isArray(value) || Array.isArray(snapshotData[key])) {
-            updatedData[key] = value || [];
-            continue;
-        }
-
-        if (value === null) {
-            updatedData[key] = value;
-            continue;
-        }
-
-        const oldValue = updatedData[key] || {};
-
-        // Snapshot entries are stored as a "shape" of the last known data per key, so by default we only
-        // merge fields that already exist in the snapshot to avoid unintentionally bloating snapshot data.
-        // Some clients need specific fields (like pending status) even when they are missing in the snapshot,
-        // so we allow an explicit, opt-in list of keys to always include during snapshot merges.
-        const snapshotExistingKeys = Object.keys(snapshotData[key] || {});
-        const allowedNewKeys = getSnapshotMergeKeys();
-        const keysToCopy = new Set([...snapshotExistingKeys, ...allowedNewKeys]);
-        const newValue = typeof value === 'object' && value !== null ? utils.pick(value as Record<string, unknown>, [...keysToCopy]) : {};
-
-        // Define an own property even if the key matches an inherited setter.
-        Object.defineProperty(updatedData, key, {
-            value: Object.assign(oldValue, newValue),
-            configurable: true,
-            enumerable: true,
-            writable: true,
-        });
-    }
-
-    return updatedData;
-}
-
-/** A snapshot sync queued while a clear runs: the data planned when the update was issued, trimmed once its merge applies. */
-class DeferredSnapshotSync {
-    constructor(
-        readonly snapshotCollectionKey: OnyxKey,
-        readonly plannedData: Record<string, unknown>,
-    ) {}
-}
-
-/**
- * Trims the snapshot syncs queued while a clear ran to the snapshot as the earlier changes in the same queue leave it:
- * a snapshot that is gone gets nothing, and one written again during the clear only gets the fields it holds.
- */
-function resolveDeferredSnapshotSyncs(queuedChanges: Array<OnyxValue<OnyxKey>>, existingValue: OnyxInput<OnyxKey>): Array<OnyxValue<OnyxKey>> {
-    if (!queuedChanges.some(isDeferredSnapshotSync)) {
-        return queuedChanges;
-    }
-
-    let base = existingValue;
-    return queuedChanges.flatMap((change) => {
-        if (!isDeferredSnapshotSync(change)) {
-            // merge drops incompatible changes, so they don't shape the snapshot a later sync applies to
-            if (utils.checkCompatibilityWithExistingValue(change, base).isCompatible) {
-                base = change === null ? null : mergeChanges([change], base).result;
-            }
-            return [change];
-        }
-        const plannedEntries = Object.entries(change.plannedData).map(([key, value]) => ({onyxMethod: METHOD.SET, key, value}));
-        const updatedData = base ? getSnapshotDataUpdate(change.snapshotCollectionKey, base, plannedEntries) : {};
-        if (utils.isEmptyObject(updatedData)) {
-            return [];
-        }
-        const trimmedChange = {data: updatedData};
-        base = mergeChanges([trimmedChange], base).result;
-        return [trimmedChange];
-    });
-}
-
-function isDeferredSnapshotSync(change: unknown): change is DeferredSnapshotSync {
-    return change instanceof DeferredSnapshotSync;
-}
-
 /**
  * Verify if all the collection keys belong to the same parent
  */
@@ -1116,7 +1011,7 @@ function updateSnapshots<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>, me
 
     // Multiset entries are keyless but update every key of their payload, so expand them into
     // per-key entries to keep cached snapshots in sync with the real Onyx data.
-    const flattenedData = data.flatMap<SnapshotSourceEntry>((entry) => {
+    const flattenedData = data.flatMap<{onyxMethod: OnyxMethod; key: unknown; value?: unknown}>((entry) => {
         if (entry.onyxMethod === METHOD.MULTI_SET && typeof entry.key !== 'string' && entry.value && typeof entry.value === 'object' && !Array.isArray(entry.value)) {
             return Object.entries(entry.value).map(([key, value]) => ({onyxMethod: METHOD.SET, key, value}));
         }
@@ -1129,21 +1024,67 @@ function updateSnapshots<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>, me
             continue;
         }
 
-        const updatedData = getSnapshotDataUpdate(snapshotCollectionKey, snapshotEntryValue, flattenedData);
+        const updatedData: Record<string, unknown> = {};
+
+        for (const {key, value, onyxMethod} of flattenedData) {
+            if (typeof key !== 'string') {
+                // clear entries legitimately carry no key, and malformed multiset payloads are already logged by update() itself
+                if (onyxMethod !== METHOD.CLEAR && onyxMethod !== METHOD.MULTI_SET) {
+                    Logger.logHmmm(`Invalid ${typeof key} key (method: ${onyxMethod}, key: ${String(key).slice(0, 50)}) provided in Onyx update. Skipping snapshot update for this entry.`);
+                }
+                continue;
+            }
+
+            // snapshots are normal keys so we want to skip update if they are written to Onyx
+            if (OnyxKeys.isCollectionMemberKey(snapshotCollectionKey, key)) {
+                continue;
+            }
+
+            if (typeof snapshotEntryValue !== 'object' || !('data' in snapshotEntryValue)) {
+                continue;
+            }
+
+            const snapshotData = snapshotEntryValue.data;
+            if (!snapshotData || !snapshotData[key]) {
+                continue;
+            }
+
+            if (Array.isArray(value) || Array.isArray(snapshotData[key])) {
+                updatedData[key] = value || [];
+                continue;
+            }
+
+            if (value === null) {
+                updatedData[key] = value;
+                continue;
+            }
+
+            const oldValue = updatedData[key] || {};
+
+            // Snapshot entries are stored as a "shape" of the last known data per key, so by default we only
+            // merge fields that already exist in the snapshot to avoid unintentionally bloating snapshot data.
+            // Some clients need specific fields (like pending status) even when they are missing in the snapshot,
+            // so we allow an explicit, opt-in list of keys to always include during snapshot merges.
+            const snapshotExistingKeys = Object.keys(snapshotData[key] || {});
+            const allowedNewKeys = getSnapshotMergeKeys();
+            const keysToCopy = new Set([...snapshotExistingKeys, ...allowedNewKeys]);
+            const newValue = typeof value === 'object' && value !== null ? utils.pick(value as Record<string, unknown>, [...keysToCopy]) : {};
+
+            // Define an own property even if the key matches an inherited setter.
+            Object.defineProperty(updatedData, key, {
+                value: Object.assign(oldValue, newValue),
+                configurable: true,
+                enumerable: true,
+                writable: true,
+            });
+        }
 
         // Skip the update if there's no data to be merged
         if (utils.isEmptyObject(updatedData)) {
             continue;
         }
 
-        promises.push(() => {
-            if (!cache.getTaskPromise(TASK.CLEAR)) {
-                return mergeFn(snapshotEntryKey, {data: updatedData});
-            }
-            // A clear that is still running resets the snapshots before this merge applies. Queue the merge in its usual place, so
-            // later writes still win, and trim its data when it applies, or a cleared snapshot comes back as data without its search info.
-            return mergeFn(snapshotEntryKey, new DeferredSnapshotSync(snapshotCollectionKey, updatedData));
-        });
+        promises.push(() => mergeFn(snapshotEntryKey, {data: updatedData}));
     }
 
     return promises;
@@ -1790,8 +1731,6 @@ const OnyxUtils = {
     METHOD,
     NOT_DELIVERED,
     getMergeQueue,
-    resolveDeferredSnapshotSyncs,
-    isDeferredSnapshotSync,
     getMergeQueuePromise,
     getDefaultKeyStates,
     getNullFreeDefaultKeyState,

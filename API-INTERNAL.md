@@ -2,14 +2,6 @@
 
 # Internal API Reference
 
-## Classes
-
-<dl>
-<dt><a href="#DeferredSnapshotSync">DeferredSnapshotSync</a></dt>
-<dd><p>A snapshot sync queued while a clear runs: the data planned when the update was issued, trimmed once its merge applies.</p>
-</dd>
-</dl>
-
 ## Constants
 
 <dl>
@@ -143,13 +135,6 @@ It will also mark deep nested objects that need to be entirely replaced during t
 <dt><a href="#isValidNonEmptyCollectionForMerge">isValidNonEmptyCollectionForMerge()</a></dt>
 <dd><p>Validate the collection is not empty and has a correct type before applying mergeCollection()</p>
 </dd>
-<dt><a href="#getSnapshotDataUpdate">getSnapshotDataUpdate()</a></dt>
-<dd><p>Builds the <code>data</code> delta that keeps one cached snapshot in sync with an update&#39;s entries.</p>
-</dd>
-<dt><a href="#resolveDeferredSnapshotSyncs">resolveDeferredSnapshotSyncs()</a></dt>
-<dd><p>Trims the snapshot syncs queued while a clear ran to the snapshot as the earlier changes in the same queue leave it:
-a snapshot that is gone gets nothing, and one written again during the clear only gets the fields it holds.</p>
-</dd>
 <dt><a href="#doAllCollectionItemsBelongToSameParent">doAllCollectionItemsBelongToSameParent()</a></dt>
 <dd><p>Verify if all the collection keys belong to the same parent</p>
 </dd>
@@ -187,12 +172,6 @@ Retries on failure.</p>
 </dd>
 </dl>
 
-<a name="DeferredSnapshotSync"></a>
-
-## DeferredSnapshotSync
-A snapshot sync queued while a clear runs: the data planned when the update was issued, trimmed once its merge applies.
-
-**Kind**: global class  
 <a name="DISK_PRESSURE_LOG_INTERVAL_MS"></a>
 
 ## DISK\_PRESSURE\_LOG\_INTERVAL\_MS
@@ -436,19 +415,6 @@ Merge user provided default key value pairs.
 
 ## isValidNonEmptyCollectionForMerge()
 Validate the collection is not empty and has a correct type before applying mergeCollection()
-
-**Kind**: global function  
-<a name="getSnapshotDataUpdate"></a>
-
-## getSnapshotDataUpdate()
-Builds the `data` delta that keeps one cached snapshot in sync with an update's entries.
-
-**Kind**: global function  
-<a name="resolveDeferredSnapshotSyncs"></a>
-
-## resolveDeferredSnapshotSyncs()
-Trims the snapshot syncs queued while a clear ran to the snapshot as the earlier changes in the same queue leave it:
-a snapshot that is gone gets nothing, and one written again during the clear only gets the fields it holds.
 
 **Kind**: global function  
 <a name="doAllCollectionItemsBelongToSameParent"></a>
