@@ -676,4 +676,30 @@ describe('Onyx.update atomicity', () => {
         expect(cache.get(REPORT_1)).toBeUndefined();
         expect(await Storage.getItem(REPORT_1)).toBeNull();
     });
+
+    it.each([
+        ['an Onyx.setCollection that waits behind a delayed update', () => Onyx.setCollection(ONYX_KEYS.COLLECTION.REPORT, {[REPORT_1]: {value: 'late'}, [REPORT_2]: {value: 'late'}})],
+        [
+            'the SET_COLLECTION of an update that waits for a pending clear',
+            () =>
+                Onyx.update([{onyxMethod: Onyx.METHOD.SET_COLLECTION, key: ONYX_KEYS.COLLECTION.REPORT, value: {[REPORT_1]: {value: 'late'}, [REPORT_2]: {value: 'late'}}}] as Array<
+                    OnyxUpdate<OnyxKey>
+                >),
+        ],
+    ])('should keep the member that an Onyx.clear called later preserves for %s', async (_write, write) => {
+        // Given an Onyx.clear still running, a clear preserving one member that starts as soon as it ends, and an update that waits for the first clear
+        await waitForPromisesToResolve();
+        const firstClear = Onyx.clear();
+        const secondClear = firstClear.then(() => Onyx.clear([REPORT_1]));
+        const updatePromise = Onyx.update([{onyxMethod: Onyx.METHOD.SET, key: ONYX_KEYS.FIRST, value: 'update'}] as Array<OnyxUpdate<OnyxKey>>);
+
+        // When the collection is replaced while the update is still waiting
+        const writePromise = write();
+        await Promise.all([firstClear, secondClear, updatePromise, writePromise]);
+        await waitForPromisesToResolve();
+
+        // Then only the member the second clear reset is dropped, because the clear keeps what it was asked to preserve
+        expect(cache.get(REPORT_1)).toEqual({value: 'late'});
+        expect(cache.get(REPORT_2)).toBeUndefined();
+    });
 });

@@ -34,6 +34,9 @@ A write that waited gets <code>wasReset</code>, which tells whether an <code>Ony
 <dt><a href="#withoutResetKeys">withoutResetKeys()</a></dt>
 <dd><p>Returns <code>values</code> without the keys that <code>wasReset</code> reports, or <code>values</code> itself when the write did not wait.</p>
 </dd>
+<dt><a href="#wasCollectionReset">wasCollectionReset()</a></dt>
+<dd><p>Tells whether a waiting write that replaces <code>collection</code> has nothing left to apply, because an <code>Onyx.clear</code> called after it reset the collection and every member it sets.</p>
+</dd>
 <dt><a href="#set">set(key, value, options)</a></dt>
 <dd><p>Write a value to our store with the given key</p>
 </dd>
@@ -209,6 +212,12 @@ A write that waited gets `wasReset`, which tells whether an `Onyx.clear` called 
 
 ## withoutResetKeys()
 Returns `values` without the keys that `wasReset` reports, or `values` itself when the write did not wait.
+
+**Kind**: global function  
+<a name="wasCollectionReset"></a>
+
+## wasCollectionReset()
+Tells whether a waiting write that replaces `collection` has nothing left to apply, because an `Onyx.clear` called after it reset the collection and every member it sets.
 
 **Kind**: global function  
 <a name="set"></a>

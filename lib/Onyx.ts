@@ -311,13 +311,22 @@ function withoutResetKeys<TValues extends Record<OnyxKey, unknown>>(values: TVal
     if (!wasReset) {
         return values;
     }
+    const resetKeys = Object.keys(values).filter(wasReset);
+    if (resetKeys.length === 0) {
+        return values;
+    }
     const keptValues = {...values};
-    for (const key of Object.keys(values)) {
-        if (wasReset(key)) {
-            Reflect.deleteProperty(keptValues, key);
-        }
+    for (const key of resetKeys) {
+        Reflect.deleteProperty(keptValues, key);
     }
     return keptValues;
+}
+
+/**
+ * Tells whether a waiting write that replaces `collection` has nothing left to apply, because an `Onyx.clear` called after it reset the collection and every member it sets.
+ */
+function wasCollectionReset(collectionKey: OnyxKey, collection: Record<OnyxKey, unknown>, wasReset?: (key: OnyxKey) => boolean): boolean {
+    return !!wasReset && wasReset(collectionKey) && Object.keys(collection).every(wasReset);
 }
 
 /**
@@ -784,7 +793,7 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
                 }
             };
 
-            const setCollectionOperations: Array<{collectionKey: OnyxKey; write: (persistedKeys: Set<OnyxKey>) => Promise<void>}> = [];
+            const setCollectionOperations: Array<{collectionKey: TKey; collection: OnyxSetCollectionInput<TKey>}> = [];
             const clearsInUpdate: ClearResult[] = [];
 
             const onyxMethods = Object.values(OnyxUtils.METHOD);
@@ -815,11 +824,7 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
                             for (const collectionKey of collectionKeys) enqueueMergeOperation(collectionKey, mergedCollection[collectionKey]);
                         }
                     },
-                    [OnyxUtils.METHOD.SET_COLLECTION]: (k, v) =>
-                        setCollectionOperations.push({
-                            collectionKey: k as OnyxKey,
-                            write: (persistedKeys) => OnyxUtils.setCollectionWithRetry({collectionKey: k as TKey, collection: v as OnyxSetCollectionInput<TKey>}, undefined, persistedKeys),
-                        }),
+                    [OnyxUtils.METHOD.SET_COLLECTION]: (k, v) => setCollectionOperations.push({collectionKey: k as TKey, collection: v as OnyxSetCollectionInput<TKey>}),
                     [OnyxUtils.METHOD.MULTI_SET]: (k, v) => {
                         if (typeof value !== 'object' || Array.isArray(value) || typeof value === 'function') {
                             Logger.logInfo(`Invalid value provided in Onyx multiSet. Value must be of type object. Skipping this operation.`);
@@ -940,11 +945,11 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
                     const snapshotWrites = OnyxUtils.updateSnapshots(data, (key, changes) => mergeInUpdate(key, [changes]));
 
                     const setCollectionWrites = setCollectionOperations
-                        .filter(({collectionKey}) => !clearResets.wasReset(collectionKey))
+                        .filter(({collectionKey, collection}) => !wasCollectionReset(collectionKey, collection, clearResets.wasReset))
                         .map(
-                            ({write}) =>
+                            ({collectionKey, collection}) =>
                                 () =>
-                                    write(persistedKeys),
+                                    OnyxUtils.setCollectionWithRetry({collectionKey, collection: withoutResetKeys(collection, clearResets.wasReset)}, undefined, persistedKeys),
                         );
 
                     // The order decides which keys a collection gains first, and so the key order of its members.
@@ -1011,7 +1016,13 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
 function setCollection<TKey extends CollectionKeyBase>(collectionKey: TKey, collection: OnyxSetCollectionInput<TKey>): Promise<void> {
     return PendingWrites.trackPendingWrite(
         Object.keys(collection),
-        OnyxUtils.afterInit(() => afterDelayedUpdates((wasReset) => (wasReset?.(collectionKey) ? Promise.resolve() : OnyxUtils.setCollectionWithRetry({collectionKey, collection})))),
+        OnyxUtils.afterInit(() =>
+            afterDelayedUpdates((wasReset) =>
+                wasCollectionReset(collectionKey, collection, wasReset)
+                    ? Promise.resolve()
+                    : OnyxUtils.setCollectionWithRetry({collectionKey, collection: withoutResetKeys(collection, wasReset)}),
+            ),
+        ),
     );
 }
 
