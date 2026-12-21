@@ -1,18 +1,27 @@
-import type {OnyxKey} from './types';
+import type {CollectionKeyBase, KeyValueMapping, OnyxKey} from './types';
 
 import * as Logger from './Logger';
 
-/** Returns the group a source member belongs to, or nothing when the member belongs to no group. */
-type GetGroupKey = (value: unknown, memberID: string) => string | number | null | undefined;
+type GroupKey = string | number | null | undefined;
 
-type IndexConfig = {
+type IndexConfig<TKey extends CollectionKeyBase = CollectionKeyBase> = {
     /** The collection whose members are grouped. */
-    sourceCollection: OnyxKey;
-    getGroupKey: GetGroupKey;
+    sourceCollection: TKey;
+
+    /** Returns the group a source member belongs to, or nothing when the member belongs to no group. */
+    getGroupKey: (value: NonNullable<KeyValueMapping[TKey]>, memberID: string) => GroupKey;
 };
 
-/** Index collection key mapped to its config. Each group is read as the member `${indexKey}${groupKey}`. */
-type IndexConfigs = Record<OnyxKey, IndexConfig>;
+/**
+ * Index collection key mapped to its config. Each group is read as the member `${indexKey}${groupKey}`.
+ * The union over every collection key lets `sourceCollection` decide the type `getGroupKey` receives.
+ */
+type IndexConfigs = Partial<Record<OnyxKey, {[TKey in CollectionKeyBase]: IndexConfig<TKey>}[CollectionKeyBase]>>;
+
+/** A method signature, so a `getGroupKey` typed for one collection is accepted where the value type is not known. */
+type GetGroupKey = {
+    bivarianceHack(value: unknown, memberID: string): GroupKey;
+}['bivarianceHack'];
 
 type IndexSnapshot = Readonly<Record<OnyxKey, readonly string[]>>;
 
@@ -59,7 +68,11 @@ function init(configs: IndexConfigs): void {
 
     const indexKeys = Object.keys(configs);
     for (const indexKey of indexKeys) {
-        const {sourceCollection, getGroupKey} = configs[indexKey];
+        const config = configs[indexKey];
+        if (!config) {
+            continue;
+        }
+        const {sourceCollection, getGroupKey} = config;
         if (indexKeys.includes(sourceCollection)) {
             throw new Error(`Onyx index '${indexKey}' cannot use another index as its source.`);
         }

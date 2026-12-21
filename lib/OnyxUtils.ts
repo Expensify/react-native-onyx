@@ -541,11 +541,15 @@ function notifyKey<TKey extends OnyxKey>(key: TKey, value: OnyxValue<TKey>): voi
     } else {
         cache.removeLastAccessedKey(key);
     }
-    onyxSubscriptionManager.notifyKey(key);
     notifyIndexes();
+    onyxSubscriptionManager.notifyKey(key);
 }
 
-/** Notifies the subscribers of every index group whose membership changed. Index groups never leave this tab. */
+/**
+ * Notifies the subscribers of every index group whose membership changed. Index groups never leave this tab.
+ * This runs before the source subscribers are notified, so code that reacts to a source write and keeps the
+ * index in a module variable already has the current groups.
+ */
 function notifyIndexes(): void {
     // A build from scratch waits for the first read of the index, so a write elsewhere does not trigger it.
     if (OnyxIndexes.hasPendingMemberChanges()) {
@@ -584,8 +588,8 @@ function notifyCollection<TKey extends CollectionKeyBase>(
             cache.removeLastAccessedKey(memberKey);
         }
     }
-    onyxSubscriptionManager.notifyCollection(collectionKey, partialCollection, partialPreviousCollection);
     notifyIndexes();
+    onyxSubscriptionManager.notifyCollection(collectionKey, partialCollection, partialPreviousCollection);
 }
 
 /**
