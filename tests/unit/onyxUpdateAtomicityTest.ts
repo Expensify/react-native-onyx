@@ -638,4 +638,42 @@ describe('Onyx.update atomicity', () => {
         expect(await Storage.getItem(SNAPSHOT_1)).toBeNull();
         expect(await Storage.getItem(REPORT_1)).toBeNull();
     });
+
+    it.each([
+        ['Onyx.set', () => Onyx.set(REPORT_1, {value: 'late'})],
+        ['Onyx.multiSet', () => Onyx.multiSet({[REPORT_1]: {value: 'late'}})],
+        ['Onyx.mergeCollection', () => Onyx.mergeCollection(ONYX_KEYS.COLLECTION.REPORT, {[REPORT_1]: {value: 'late'}})],
+        ['Onyx.setCollection', () => Onyx.setCollection(ONYX_KEYS.COLLECTION.REPORT, {[REPORT_1]: {value: 'late'}})],
+    ])('should drop an %s that waits behind a delayed update when an Onyx.clear called after it resets its key', async (_method, write) => {
+        // Given an Onyx.clear still running, a full clear that starts as soon as it ends, and an update that waits for the first clear
+        await waitForPromisesToResolve();
+        const firstClear = Onyx.clear();
+        const secondClear = firstClear.then(() => Onyx.clear());
+        const updatePromise = Onyx.update([{onyxMethod: Onyx.METHOD.SET, key: ONYX_KEYS.FIRST, value: 'update'}] as Array<OnyxUpdate<OnyxKey>>);
+
+        // When the write is called while the update is still waiting
+        const writePromise = write();
+        await Promise.all([firstClear, secondClear, updatePromise, writePromise]);
+        await waitForPromisesToResolve();
+
+        // Then the full clear removes the key for good, because the write was called before it
+        expect(cache.get(REPORT_1)).toBeUndefined();
+        expect(await Storage.getItem(REPORT_1)).toBeNull();
+    });
+
+    it('should drop the SET_COLLECTION of an update that waits for a pending clear when an Onyx.clear called after it resets the collection', async () => {
+        // Given an Onyx.clear still running
+        await waitForPromisesToResolve();
+        const firstClear = Onyx.clear();
+
+        // When an update that replaces a collection waits for that clear, and a full clear starts as soon as the first one ends
+        const secondClear = firstClear.then(() => Onyx.clear());
+        const updatePromise = Onyx.update([{onyxMethod: Onyx.METHOD.SET_COLLECTION, key: ONYX_KEYS.COLLECTION.REPORT, value: {[REPORT_1]: {value: 'update'}}}] as Array<OnyxUpdate<OnyxKey>>);
+        await Promise.all([firstClear, secondClear, updatePromise]);
+        await waitForPromisesToResolve();
+
+        // Then the full clear removes the member for good, because the update was called before it
+        expect(cache.get(REPORT_1)).toBeUndefined();
+        expect(await Storage.getItem(REPORT_1)).toBeNull();
+    });
 });

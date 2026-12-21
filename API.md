@@ -23,8 +23,16 @@ This method will be deprecated soon. Please use <code>Onyx.connectWithoutView()<
 <dt><a href="#connectWithoutView">connectWithoutView(connectOptions)</a> ⇒</dt>
 <dd><p>Connects to an Onyx key given the options passed and listens to its changes.</p>
 </dd>
+<dt><a href="#trackClearResets">trackClearResets()</a></dt>
+<dd><p>Records every <code>Onyx.clear</code> that runs while a write is waiting. <code>wasReset(key)</code> tells whether one of them reset <code>key</code>
+instead of preserving it, so the waiting write can be dropped. Call <code>stop</code> once the write runs.</p>
+</dd>
 <dt><a href="#afterDelayedUpdates">afterDelayedUpdates()</a></dt>
-<dd><p>Runs <code>write</code> right away, or after the delayed <code>Onyx.update</code> calls when one is still waiting, so it cannot land before an update called earlier.</p>
+<dd><p>Runs <code>write</code> right away, or after the delayed <code>Onyx.update</code> calls when one is still waiting, so it cannot land before an update called earlier.
+A write that waited gets <code>wasReset</code>, which tells whether an <code>Onyx.clear</code> called after it reset a key, so it can skip that key.</p>
+</dd>
+<dt><a href="#withoutResetKeys">withoutResetKeys()</a></dt>
+<dd><p>Returns <code>values</code> without the keys that <code>wasReset</code> reports, or <code>values</code> itself when the write did not wait.</p>
 </dd>
 <dt><a href="#set">set(key, value, options)</a></dt>
 <dd><p>Write a value to our store with the given key</p>
@@ -183,10 +191,24 @@ For any other key, the callback fires with the value at that key; signature
 subscriber synchronously overwrites the key, later subscribers may not see the superseded
 value. `scheduleInitialSubscriberNotification` defers the initial cache read until relevant
 same-tick writes settle, without waiting for unrelated writes.
+<a name="trackClearResets"></a>
+
+## trackClearResets()
+Records every `Onyx.clear` that runs while a write is waiting. `wasReset(key)` tells whether one of them reset `key`
+instead of preserving it, so the waiting write can be dropped. Call `stop` once the write runs.
+
+**Kind**: global function  
 <a name="afterDelayedUpdates"></a>
 
 ## afterDelayedUpdates()
 Runs `write` right away, or after the delayed `Onyx.update` calls when one is still waiting, so it cannot land before an update called earlier.
+A write that waited gets `wasReset`, which tells whether an `Onyx.clear` called after it reset a key, so it can skip that key.
+
+**Kind**: global function  
+<a name="withoutResetKeys"></a>
+
+## withoutResetKeys()
+Returns `values` without the keys that `wasReset` reports, or `values` itself when the write did not wait.
 
 **Kind**: global function  
 <a name="set"></a>
