@@ -1,5 +1,6 @@
 import type {OnyxKey, OnyxUpdate} from '../../lib/types';
 import Onyx from '../../lib';
+import Storage from '../../lib/storage';
 
 const ONYX_KEYS = {COLLECTION: {ANIMALS: 'animals_', SNAPSHOT: 'snapshot_'}};
 const cat = `${ONYX_KEYS.COLLECTION.ANIMALS}cat`;
@@ -17,6 +18,17 @@ describe('snapshot updates around a clear', () => {
         await Onyx.clear();
         await Onyx.set(cat, {name: 'Fluffy'});
         await Onyx.set(snapshot, {search: {count: 1}, data: {[cat]: {name: 'Fluffy'}}});
+    });
+
+    it('does not recreate a cleared snapshot when the same update batch also clears Onyx', async () => {
+        // When one batch updates the cat and clears Onyx, like a CloseAccount response
+        await Onyx.update([setCat, clearEntry]);
+
+        // Then the snapshot stays cleared instead of coming back as data without its search info
+        expect(await Onyx.get(snapshot)).toBeUndefined();
+        expect(await Storage.getItem(snapshot)).toBeNull();
+        // And the batch's own update still lands after the clear
+        expect(await Onyx.get(cat)).toEqual({name: 'Kitty', avatarURL: 'url'});
     });
 
     it('does not merge the old snapshot shape into a snapshot written while the clear runs', async () => {
