@@ -3,7 +3,8 @@
     "extends": "./tsconfig.json",
     "compilerOptions": {
         "module": "commonjs",
-        "moduleResolution": "node"
+        "moduleResolution": "node",
+        "importHelpers": true
     },
     "include": ["./lib"]
 }
