@@ -236,6 +236,39 @@ function areDeepEqualArrays(a: unknown, b: unknown): boolean {
     return Array.isArray(a) && Array.isArray(b) && deepEqual(a, b);
 }
 
+/** Checks whether the value is a non-null object that isn't an array. */
+function isNonArrayObject(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Cheap pre-check for a deep comparison: reports whether two plain objects differ in a top-level primitive property.
+ * It allocates nothing and returns at the first difference, so a value that really changed usually skips the full
+ * `deepEqual()` (which allocates both objects' key lists before comparing anything). `true` always means "not deep-equal";
+ * `false` means "unknown", so the caller still has to run the full comparison.
+ */
+function hasTopLevelPrimitiveChange(a: unknown, b: unknown): boolean {
+    if (!isNonArrayObject(a) || !isNonArrayObject(b)) {
+        return false;
+    }
+
+    // oxlint-disable-next-line core/no-restricted-syntax, guard-for-in
+    for (const key in a) {
+        const valueA = a[key];
+        const valueB = b[key];
+        if (valueA === valueB || (typeof valueA === 'object' && valueA !== null) || (typeof valueB === 'object' && valueB !== null)) {
+            continue;
+        }
+        // Both are primitives (or nullish) and differ. Two NaNs count as equal, matching `deepEqual()`.
+        // oxlint-disable-next-line no-self-compare
+        if (valueA === valueA || valueB === valueB) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 /**
  * Reports whether a value needs cleaning (nested null/undefined, or the replace-object mark) before it's
  * safe to store by reference. Read-only, non-allocating.
@@ -430,6 +463,7 @@ export default {
     formatActionName,
     removeNestedNullValues,
     needsNormalization,
+    hasTopLevelPrimitiveChange,
     checkCompatibilityWithExistingValue,
     pick,
     omit,

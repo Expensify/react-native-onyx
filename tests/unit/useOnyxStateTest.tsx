@@ -214,30 +214,31 @@ describe('useOnyxState', () => {
             expect(result.current).toBe(outputBefore);
         });
 
-        it('should return a new reference when a multiSet replaces a returned store value with equal content', async () => {
+        it('should return a new reference when a write replaces a returned store value with equal content', async () => {
             // Given a selector that returns the stored object itself
             await Onyx.set(ONYXKEYS.TEST_KEY, {id: 1});
             const {result} = renderHook(() => useOnyxState((state) => state[ONYXKEYS.TEST_KEY]));
             await act(async () => waitForPromisesToResolve());
             const valueBefore = result.current;
 
-            // When a multiSet writes equal content, which replaces the reference anyway
-            await act(async () => Onyx.multiSet({[ONYXKEYS.TEST_KEY]: {id: 1}}));
+            // When a set skips the cache check, so equal content still replaces the reference
+            // (set and multiSet otherwise keep the cached object for deep-equal values)
+            await act(async () => Onyx.set(ONYXKEYS.TEST_KEY, {id: 1}, {skipCacheCheck: true}));
 
             // Then the new reference comes back, because a returned store value is settled by `===` alone
             expect(result.current).not.toBe(valueBefore);
             expect(result.current).toEqual(valueBefore);
         });
 
-        it('should keep the reference of an object the selector built when a multiSet writes equal content', async () => {
+        it('should keep the reference of an object the selector built when a write replaces the stored value with equal content', async () => {
             // Given a selector that allocates its output from a stored object
             await Onyx.set(ONYXKEYS.TEST_KEY, {id: 1});
             const {result} = renderHook(() => useOnyxState((state) => ({id: idOf(state[ONYXKEYS.TEST_KEY])})));
             await act(async () => waitForPromisesToResolve());
             const outputBefore = result.current;
 
-            // When a multiSet replaces the stored reference with equal content
-            await act(async () => Onyx.multiSet({[ONYXKEYS.TEST_KEY]: {id: 1}}));
+            // When a set skips the cache check, so equal content still replaces the stored reference
+            await act(async () => Onyx.set(ONYXKEYS.TEST_KEY, {id: 1}, {skipCacheCheck: true}));
 
             // Then the built output is deep-compared and the previous reference is kept
             expect(result.current).toBe(outputBefore);
