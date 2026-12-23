@@ -2,6 +2,17 @@
 
 # Internal API Reference
 
+## Members
+
+<dl>
+<dt><a href="#preservePendingMergesDepth">preservePendingMergesDepth</a></dt>
+<dd><p>Depth of <code>preservePendingMerges</code> calls currently running.</p>
+</dd>
+<dt><a href="#lastDelayedUpdate">lastDelayedUpdate</a></dt>
+<dd><p>The latest <code>Onyx.update</code> still waiting to apply because it, or an update before it, had to load from storage first.</p>
+</dd>
+</dl>
+
 ## Constants
 
 <dl>
@@ -59,6 +70,9 @@ Otherwise, it waits for initialization to complete before executing.</p>
 <dt><a href="#setSnapshotMergeKeys">setSnapshotMergeKeys()</a></dt>
 <dd><p>Setter - sets the snapshot merge keys allowlist.</p>
 </dd>
+<dt><a href="#isSkippableCollectionMember">isSkippableCollectionMember()</a></dt>
+<dd><p>Whether <code>key</code> is a member of a collection whose member ID is configured as skippable, so writes to it are ignored.</p>
+</dd>
 <dt><a href="#initStoreValues">initStoreValues(keys, initialKeyStates, evictableKeys)</a></dt>
 <dd><p>Sets the initial values for the Onyx store</p>
 </dd>
@@ -113,6 +127,11 @@ provider) once so it&#39;s visible, then bounded retry without eviction.</li>
 <dt><a href="#broadcastUpdate">broadcastUpdate()</a></dt>
 <dd><p>Notifies subscribers and writes current value to cache</p>
 </dd>
+<dt><a href="#preservePendingMerges">preservePendingMerges()</a></dt>
+<dd><p>Runs <code>applyWrites</code> so the writes it makes keep the merges queued for their keys instead of cancelling them.
+<code>Onyx.update</code> uses it: a merge still queued when the update applies was called after it, so it must apply on top.
+The queued merge then reads the value the update left, not the one it read before.</p>
+</dd>
 <dt><a href="#prepareKeyValuePairsForStorage">prepareKeyValuePairsForStorage()</a></dt>
 <dd><p>Storage expects array like: [[&quot;@MyApp_user&quot;, value_1], [&quot;@MyApp_key&quot;, value_2]]
 This method transforms an object like {&#39;@MyApp_user&#39;: myUserValue, &#39;@MyApp_key&#39;: myKeyValue}
@@ -143,6 +162,14 @@ It will also mark deep nested objects that need to be entirely replaced during t
 Serves as core implementation for <code>Onyx.set()</code> public function, the difference being
 that this internal function allows passing an additional <code>retryAttempt</code> parameter to retry on failure.</p>
 </dd>
+<dt><a href="#getLastDelayedUpdate">getLastDelayedUpdate()</a></dt>
+<dd><p>Resolves once the latest delayed <code>Onyx.update</code> has applied, or <code>undefined</code> when none is waiting.</p>
+</dd>
+<dt><a href="#scheduleUpdate">scheduleUpdate()</a></dt>
+<dd><p>Schedules an <code>Onyx.update</code> to apply its writes once <code>preparation</code> settles, or a microtask after the call when there
+is nothing to prepare. Updates apply in call order: while an earlier update is still waiting, later ones wait
+behind it instead of overtaking it. Resolves when the promise returned by <code>applyUpdate</code> does.</p>
+</dd>
 <dt><a href="#multiSetWithRetry">multiSetWithRetry(data, retryAttempt)</a></dt>
 <dd><p>Sets multiple keys and values.
 Serves as core implementation for <code>Onyx.multiSet()</code> public function, the difference being
@@ -172,6 +199,18 @@ Retries on failure.</p>
 </dd>
 </dl>
 
+<a name="preservePendingMergesDepth"></a>
+
+## preservePendingMergesDepth
+Depth of `preservePendingMerges` calls currently running.
+
+**Kind**: global variable  
+<a name="lastDelayedUpdate"></a>
+
+## lastDelayedUpdate
+The latest `Onyx.update` still waiting to apply because it, or an update before it, had to load from storage first.
+
+**Kind**: global variable  
 <a name="DISK_PRESSURE_LOG_INTERVAL_MS"></a>
 
 ## DISK\_PRESSURE\_LOG\_INTERVAL\_MS
@@ -269,6 +308,12 @@ Setter - sets the skippable collection member IDs.
 Setter - sets the snapshot merge keys allowlist.
 
 **Kind**: global function  
+<a name="isSkippableCollectionMember"></a>
+
+## isSkippableCollectionMember()
+Whether `key` is a member of a collection whose member ID is configured as skippable, so writes to it are ignored.
+
+**Kind**: global function  
 <a name="initStoreValues"></a>
 
 ## initStoreValues(keys, initialKeyStates, evictableKeys)
@@ -359,6 +404,14 @@ capacity recovery (eviction) so that a given failure is retried by exactly one l
 Notifies subscribers and writes current value to cache
 
 **Kind**: global function  
+<a name="preservePendingMerges"></a>
+
+## preservePendingMerges()
+Runs `applyWrites` so the writes it makes keep the merges queued for their keys instead of cancelling them.
+`Onyx.update` uses it: a merge still queued when the update applies was called after it, so it must apply on top.
+The queued merge then reads the value the update left, not the one it read before.
+
+**Kind**: global function  
 <a name="prepareKeyValuePairsForStorage"></a>
 
 ## prepareKeyValuePairsForStorage()
@@ -440,6 +493,20 @@ that this internal function allows passing an additional `retryAttempt` paramete
 | params.options | optional configuration object |
 | retryAttempt | retry attempt |
 
+<a name="getLastDelayedUpdate"></a>
+
+## getLastDelayedUpdate()
+Resolves once the latest delayed `Onyx.update` has applied, or `undefined` when none is waiting.
+
+**Kind**: global function  
+<a name="scheduleUpdate"></a>
+
+## scheduleUpdate()
+Schedules an `Onyx.update` to apply its writes once `preparation` settles, or a microtask after the call when there
+is nothing to prepare. Updates apply in call order: while an earlier update is still waiting, later ones wait
+behind it instead of overtaking it. Resolves when the promise returned by `applyUpdate` does.
+
+**Kind**: global function  
 <a name="multiSetWithRetry"></a>
 
 ## multiSetWithRetry(data, retryAttempt)
