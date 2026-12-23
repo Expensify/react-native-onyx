@@ -1,6 +1,6 @@
 import {buildOxlintConfig, getPresetRuleEntry} from 'eslint-config-expensify/oxlint';
 
-const JEST_FILES = ['tests/**', 'lib/**/__mocks__/**', 'jestSetup.js', 'jest-sequencer.js', 'jest-test-environment.ts'];
+const JEST_FILES = ['tests/**', 'lib/**/__mocks__/**', 'jestSetup.js', 'jest-sequencer.js', 'jest-test-environment.js'];
 
 // A standalone top-level await fails typecheck (TS1378), so the preset entries are awaited inline.
 export default await buildOxlintConfig({
@@ -61,7 +61,7 @@ export default await buildOxlintConfig({
             },
         },
         {
-            files: ['jest-sequencer.js', 'jestSetup.js', 'jest-test-environment.ts', 'buildDocs.ts'],
+            files: ['jest-sequencer.js', 'jestSetup.js', 'jest-test-environment.js', 'buildDocs.mjs'],
             env: {
                 node: true,
             },
