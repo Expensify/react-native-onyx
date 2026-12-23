@@ -23,6 +23,7 @@ import useOnyx from './useOnyx';
 import type {OnyxStateView, UseOnyxStateOptions, UseOnyxStateSelector} from './useOnyxState';
 import useOnyxState from './useOnyxState';
 import type {OnyxSQLiteKeyValuePair} from './storage/providers/SQLiteProvider';
+import type {IndexConfig, IndexConfigs} from './OnyxIndexes';
 
 export default Onyx;
 export {useOnyx, useOnyxState};
@@ -54,4 +55,6 @@ export type {
     UseOnyxStateOptions,
     UseOnyxStateSelector,
     OnyxSQLiteKeyValuePair,
+    IndexConfig,
+    IndexConfigs,
 };
