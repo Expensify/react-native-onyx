@@ -1,6 +1,8 @@
 # seatbelt temporarily allowed errors
 # docs: config/oxlint/seatbelt.mjs
 
+"../../buildDocs.ts"	"hosted/no-extraneous-dependencies"	1
+"../../jest-test-environment.ts"	"hosted/no-extraneous-dependencies"	1
 "../../lib/DevTools/RealDevTools.ts"	"typescript/no-unsafe-assignment"	1
 "../../lib/DevTools/RealDevTools.ts"	"typescript/no-unsafe-member-access"	1
 "../../lib/DevTools/RealDevTools.ts"	"typescript/no-unsafe-type-assertion"	1

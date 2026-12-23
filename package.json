@@ -38,7 +38,7 @@
     "build": "tsrs -p tsconfig.build.json",
     "build:watch": "nodemon --watch lib --ext js,json,ts,tsx --exec \"npm run build && npm pack\"",
     "prebuild:docs": "npm run build",
-    "build:docs": "node buildDocs.mjs",
+    "build:docs": "bun buildDocs.ts",
     "lint-tests": "node config/oxlint/lint.mjs tests",
     "fmt": "oxfmt --write .",
     "gh-actions-build": "./.github/scripts/buildActions.sh"
