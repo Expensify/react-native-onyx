@@ -629,6 +629,43 @@ describe('OnyxSubscriptionManager', () => {
         });
     });
 
+    describe('listeners that merge batches', () => {
+        it('should signal once for batches that arrive together, after the direct listeners', async () => {
+            const calls: string[] = [];
+            onyxSubscriptionManager.subscribe([ONYXKEYS.TEST_KEY, COLLECTION], () => calls.push('merged'), true);
+            onyxSubscriptionManager.subscribe(ONYXKEYS.TEST_KEY, () => calls.push('direct'));
+
+            onyxSubscriptionManager.batch(() => onyxSubscriptionManager.notifyKey(ONYXKEYS.TEST_KEY));
+            onyxSubscriptionManager.batch(() => onyxSubscriptionManager.notifyKey(ONYXKEYS.TEST_KEY));
+            onyxSubscriptionManager.batch(() => onyxSubscriptionManager.notifyKey(MEMBER_1));
+            expect(calls).toEqual(['direct', 'direct']);
+
+            await Promise.resolve();
+            expect(calls).toEqual(['direct', 'direct', 'merged']);
+        });
+
+        it('should signal immediately for every write outside a batch', () => {
+            const callback = jest.fn();
+            onyxSubscriptionManager.subscribe(ONYXKEYS.TEST_KEY, callback, true);
+
+            onyxSubscriptionManager.notifyKey(ONYXKEYS.TEST_KEY);
+            onyxSubscriptionManager.notifyKey(ONYXKEYS.TEST_KEY);
+
+            expect(callback).toHaveBeenCalledTimes(2);
+        });
+
+        it('should not signal a listener that unsubscribed before its signal was delivered', async () => {
+            const callback = jest.fn();
+            const {unsubscribe} = onyxSubscriptionManager.subscribe(ONYXKEYS.TEST_KEY, callback, true);
+
+            onyxSubscriptionManager.batch(() => onyxSubscriptionManager.notifyKey(ONYXKEYS.TEST_KEY));
+            unsubscribe();
+            await Promise.resolve();
+
+            expect(callback).not.toHaveBeenCalled();
+        });
+    });
+
     describe('listener error isolation', () => {
         it('should log a throwing listener and still fire the other listeners', () => {
             const logAlertSpy = jest.spyOn(Logger, 'logAlert').mockImplementation(() => {

@@ -31,14 +31,23 @@ class OnyxSubscriptionManager {
 
     private batchDepth = 0;
 
+    private isDeliveringBatch = false;
+
+    private deferredListeners = new Set<Listener>();
+
     private heldKeys = new Set<OnyxKey>();
 
     private heldCollections = new Map<CollectionKeyBase, HeldCollection>();
 
-    /** Subscribe to one or more dependencies, with one signal per dispatch. */
-    subscribe(deps: OnyxKey | readonly OnyxKey[], listener: Listener): Subscription {
+    /**
+     * Subscribe to one or more dependencies, with one signal per dispatch.
+     * With `shouldMergeBatches`, batches that arrive together give one signal in a following microtask. Hooks use it, because
+     * every signal re-runs their selector, and a loop of `Onyx.update` calls would otherwise re-run it once per call.
+     */
+    subscribe(deps: OnyxKey | readonly OnyxKey[], listener: Listener, shouldMergeBatches = false): Subscription {
         // Give each subscription its own identity, even when callers share a callback.
-        const entry = () => listener();
+        const signal = () => listener();
+        const entry = shouldMergeBatches ? () => (this.isDeliveringBatch ? this.defer(signal) : signal()) : signal;
         let currentDeps: readonly OnyxKey[] | Set<OnyxKey> | null = typeof deps === 'string' ? [deps] : new Set(deps);
         for (const dep of currentDeps) {
             this.addListener(dep, entry);
@@ -70,6 +79,7 @@ class OnyxSubscriptionManager {
                 for (const dep of currentDeps) {
                     this.removeListener(dep, entry);
                 }
+                this.deferredListeners.delete(signal);
                 currentDeps = null;
             },
         };
@@ -186,6 +196,7 @@ class OnyxSubscriptionManager {
         this.listenersByDep.clear();
         this.heldKeys.clear();
         this.heldCollections.clear();
+        this.deferredListeners.clear();
     }
 
     /**
@@ -294,7 +305,22 @@ class OnyxSubscriptionManager {
         if (firstDep === undefined) {
             return;
         }
+        this.isDeliveringBatch = true;
         this.dispatch(firstDep, otherDeps.length > 0 ? otherDeps : undefined);
+        this.isDeliveringBatch = false;
+    }
+
+    private defer(listener: Listener): void {
+        if (this.deferredListeners.size === 0) {
+            queueMicrotask(() => {
+                const listeners = Array.from(this.deferredListeners);
+                this.deferredListeners.clear();
+                for (const deferredListener of listeners) {
+                    this.safeInvoke(deferredListener, 'batch');
+                }
+            });
+        }
+        this.deferredListeners.add(listener);
     }
 
     /**
