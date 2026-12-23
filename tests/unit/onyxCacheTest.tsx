@@ -959,6 +959,162 @@ describe('Onyx', () => {
             });
         });
 
+        describe('getCollectionSnapshotChanges', () => {
+            const COLLECTION = ONYX_KEYS.COLLECTION.MOCK_COLLECTION;
+            const KEY_1 = `${COLLECTION}1`;
+            const KEY_2 = `${COLLECTION}2`;
+            const KEY_3 = `${COLLECTION}3`;
+
+            it('should record the changed member and the snapshot it replaced', async () => {
+                // Given a snapshot of two members
+                await initOnyx();
+                cache.set(KEY_1, {id: 1});
+                cache.set(KEY_2, {id: 2});
+                const before = cache.getCollectionData(COLLECTION);
+
+                // When one member changes
+                cache.set(KEY_2, {id: 20});
+                const after = cache.getCollectionData(COLLECTION);
+
+                // Then the new snapshot's record names only that member and points at the old snapshot
+                expect(cache.getCollectionSnapshotChanges(after)).toEqual({previous: before, changedKeys: [KEY_2], isOrderKept: true});
+                expect(cache.getCollectionSnapshotChanges(after)?.previous).toBe(before);
+            });
+
+            it('should record every write made between two reads', async () => {
+                // Given a snapshot of three members
+                await initOnyx();
+                cache.set(KEY_1, {id: 1});
+                cache.set(KEY_2, {id: 2});
+                cache.set(KEY_3, {id: 3});
+                cache.getCollectionData(COLLECTION);
+
+                // When two members change before the collection is read again
+                cache.set(KEY_1, {id: 10});
+                cache.set(KEY_3, {id: 30});
+                const after = cache.getCollectionData(COLLECTION);
+
+                // Then one record covers both, because the snapshot is rebuilt once per read
+                expect(cache.getCollectionSnapshotChanges(after)?.changedKeys).toEqual([KEY_1, KEY_3]);
+            });
+
+            it('should record a removed member', async () => {
+                // Given a snapshot of two members
+                await initOnyx();
+                cache.set(KEY_1, {id: 1});
+                cache.set(KEY_2, {id: 2});
+                cache.getCollectionData(COLLECTION);
+
+                // When one member is removed
+                cache.set(KEY_1, null);
+                const after = cache.getCollectionData(COLLECTION);
+
+                // Then its key is in the record even though the new snapshot no longer holds it
+                expect(after).toEqual({[KEY_2]: {id: 2}});
+                expect(cache.getCollectionSnapshotChanges(after)?.changedKeys).toEqual([KEY_1]);
+            });
+
+            it('should record both keys when one member is removed and another is added', async () => {
+                // Given a snapshot of two members
+                await initOnyx();
+                cache.set(KEY_1, {id: 1});
+                cache.set(KEY_2, {id: 2});
+                cache.getCollectionData(COLLECTION);
+
+                // When one member is removed and a new one is added, which leaves the member count the same
+                cache.drop(KEY_1);
+                cache.set(KEY_3, {id: 3});
+                const after = cache.getCollectionData(COLLECTION);
+
+                // Then the removal is still found, because it is detected by kept members and not by the count alone
+                expect(cache.getCollectionSnapshotChanges(after)?.changedKeys).toEqual([KEY_3, KEY_1]);
+            });
+
+            it('should keep a record only for the newest snapshot', async () => {
+                // Given three snapshots made by two writes
+                await initOnyx();
+                cache.set(KEY_1, {id: 1});
+                cache.getCollectionData(COLLECTION);
+                cache.set(KEY_1, {id: 10});
+                const second = cache.getCollectionData(COLLECTION);
+                cache.set(KEY_1, {id: 100});
+                const third = cache.getCollectionData(COLLECTION);
+
+                // When the records are read
+                const secondChanges = cache.getCollectionSnapshotChanges(second);
+                const thirdChanges = cache.getCollectionSnapshotChanges(third);
+
+                // Then only the newest snapshot has one, so records never chain old snapshots together
+                expect(secondChanges).toBeUndefined();
+                expect(thirdChanges?.previous).toBe(second);
+            });
+
+            it('should keep no record for an empty collection and list every member after it', async () => {
+                // Given a collection that had one member and is now empty
+                await initOnyx();
+                cache.set(KEY_1, {id: 1});
+                cache.getCollectionData(COLLECTION);
+                cache.set(KEY_1, null);
+                const empty = cache.getCollectionData(COLLECTION);
+
+                // When members are added again
+                cache.set(KEY_1, {id: 1});
+                cache.set(KEY_2, {id: 2});
+                const after = cache.getCollectionData(COLLECTION);
+
+                // Then the empty snapshot, which every empty collection shares, has no record and the next one lists all members
+                expect(cache.getCollectionSnapshotChanges(empty)).toBeUndefined();
+                expect(cache.getCollectionSnapshotChanges(after)).toEqual({previous: empty, changedKeys: [KEY_1, KEY_2], isOrderKept: true});
+            });
+
+            it('should report that order was not kept when a member is dropped and set again', async () => {
+                // Given a snapshot of two members
+                await initOnyx();
+                cache.set(KEY_1, {id: 1});
+                cache.set(KEY_2, {id: 2});
+                cache.getCollectionData(COLLECTION);
+
+                // When the first member is dropped and set again before the next read
+                cache.drop(KEY_1);
+                cache.set(KEY_1, {id: 1});
+                const after = cache.getCollectionData(COLLECTION);
+
+                // Then the record says so, because the member moved to the end and patching by key would keep its old place
+                expect(Object.keys(after ?? {})).toEqual([KEY_2, KEY_1]);
+                expect(cache.getCollectionSnapshotChanges(after)?.isOrderKept).toBe(false);
+            });
+
+            it('should report that order was not kept when a new member sits before an existing one', async () => {
+                // Given a key that is registered without a value, followed by a member with a value
+                await initOnyx();
+                cache.addKey(KEY_1);
+                cache.set(KEY_2, {id: 2});
+                cache.getCollectionData(COLLECTION);
+
+                // When the registered key gets its value
+                cache.set(KEY_1, {id: 1});
+                const after = cache.getCollectionData(COLLECTION);
+
+                // Then the record says so, because appending the new member to an earlier output would put it last
+                expect(Object.keys(after ?? {})).toEqual([KEY_1, KEY_2]);
+                expect(cache.getCollectionSnapshotChanges(after)?.isOrderKept).toBe(false);
+            });
+
+            it('should report that order was kept when a new member is added at the end', async () => {
+                // Given a snapshot of one member
+                await initOnyx();
+                cache.set(KEY_1, {id: 1});
+                cache.getCollectionData(COLLECTION);
+
+                // When a new member is added
+                cache.set(KEY_2, {id: 2});
+                const after = cache.getCollectionData(COLLECTION);
+
+                // Then the record allows patching, since the new member comes after every existing one
+                expect(cache.getCollectionSnapshotChanges(after)).toMatchObject({changedKeys: [KEY_2], isOrderKept: true});
+            });
+        });
+
         describe('hasValueChanged', () => {
             it('should return false for the same reference (fast path)', async () => {
                 await initOnyx();
