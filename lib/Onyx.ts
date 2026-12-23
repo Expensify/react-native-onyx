@@ -271,6 +271,64 @@ function connectWithoutView<TKey extends OnyxKey>(connectOptions: ConnectOptions
     return connect(connectOptions);
 }
 
+const delayedUpdateAtMergeQueueStart = new WeakMap<Array<OnyxValue<OnyxKey>>, Promise<void> | undefined>();
+
+const clearResetsOfWaitingWrites = new Set<OnyxKey[][]>();
+
+/**
+ * Records every `Onyx.clear` that runs while a write is waiting. `wasReset(key)` tells whether one of them reset `key`
+ * instead of preserving it, so the waiting write can be dropped. Call `stop` once the write runs.
+ */
+function trackClearResets(): {wasReset: (key: OnyxKey) => boolean; stop: () => void} {
+    const preservedKeysOfResets: OnyxKey[][] = [];
+    clearResetsOfWaitingWrites.add(preservedKeysOfResets);
+    return {
+        wasReset: (key) => preservedKeysOfResets.some((keysToPreserve) => !keysToPreserve.some((preserveKey) => OnyxKeys.isKeyMatch(preserveKey, key))),
+        stop: () => clearResetsOfWaitingWrites.delete(preservedKeysOfResets),
+    };
+}
+
+/**
+ * Runs `write` right away, or after the delayed `Onyx.update` calls when one is still waiting, so it cannot land before an update called earlier.
+ * A write that waited gets `wasReset`, which tells whether an `Onyx.clear` called after it reset a key, so it can skip that key.
+ */
+function afterDelayedUpdates(write: (wasReset?: (key: OnyxKey) => boolean) => Promise<void>): Promise<void> {
+    if (!OnyxUtils.getLastDelayedUpdate()) {
+        return write();
+    }
+
+    const clearResets = trackClearResets();
+    return OnyxUtils.scheduleUpdate(undefined, () => {
+        clearResets.stop();
+        return write(clearResets.wasReset);
+    });
+}
+
+/**
+ * Returns `values` without the keys that `wasReset` reports, or `values` itself when the write did not wait.
+ */
+function withoutResetKeys<TValues extends Record<OnyxKey, unknown>>(values: TValues, wasReset?: (key: OnyxKey) => boolean): TValues {
+    if (!wasReset) {
+        return values;
+    }
+    const resetKeys = Object.keys(values).filter(wasReset);
+    if (resetKeys.length === 0) {
+        return values;
+    }
+    const keptValues = {...values};
+    for (const key of resetKeys) {
+        Reflect.deleteProperty(keptValues, key);
+    }
+    return keptValues;
+}
+
+/**
+ * Tells whether a waiting write that replaces `collection` has nothing left to apply, because an `Onyx.clear` called after it reset the collection and every member it sets.
+ */
+function wasCollectionReset(collectionKey: OnyxKey, collection: Record<OnyxKey, unknown>, wasReset?: (key: OnyxKey) => boolean): boolean {
+    return !!wasReset && wasReset(collectionKey) && Object.keys(collection).every(wasReset);
+}
+
 /**
  * Write a value to our store with the given key
  *
@@ -281,7 +339,7 @@ function connectWithoutView<TKey extends OnyxKey>(connectOptions: ConnectOptions
 function set<TKey extends OnyxKey>(key: TKey, value: OnyxSetInput<TKey>, options?: SetOptions): Promise<void> {
     return PendingWrites.trackPendingWrite(
         key,
-        OnyxUtils.afterInit(() => OnyxUtils.setWithRetry({key, value, options})),
+        OnyxUtils.afterInit(() => afterDelayedUpdates((wasReset) => (wasReset?.(key) ? Promise.resolve() : OnyxUtils.setWithRetry({key, value, options})))),
     );
 }
 
@@ -295,8 +353,84 @@ function set<TKey extends OnyxKey>(key: TKey, value: OnyxSetInput<TKey>, options
 function multiSet(data: OnyxMultiSetInput): Promise<void> {
     return PendingWrites.trackPendingWrite(
         Object.keys(data),
-        OnyxUtils.afterInit(() => OnyxUtils.multiSetWithRetry(data)),
+        OnyxUtils.afterInit(() => afterDelayedUpdates((wasReset) => onyxSubscriptionManager.batch(() => OnyxUtils.multiSetWithRetry(withoutResetKeys(data, wasReset))))),
     );
+}
+
+/**
+ * Applies merge changes for `key` on top of `existingValue`. Changes incompatible with the existing value are
+ * dropped, a trailing `null` removes the key, and otherwise the merged value is written to the cache, subscribers
+ * are notified and the value is persisted. Resolves with the merged value, or `undefined` when nothing was merged.
+ */
+function applyMergeChanges<TKey extends OnyxKey>(key: TKey, existingValue: OnyxInput<TKey>, changes: Array<OnyxValue<OnyxKey>>): Promise<{mergedValue: OnyxInput<TKey>} | undefined> {
+    try {
+        const validChanges = changes.filter((change): change is OnyxInput<TKey> => {
+            const {isCompatible, existingValueType, newValueType, isEmptyArrayCoercion} = utils.checkCompatibilityWithExistingValue(change, existingValue);
+            if (isEmptyArrayCoercion) {
+                // Merging an object into an empty array isn't semantically correct, but we allow it
+                // in case we accidentally encoded an empty object as an empty array in PHP. If you're
+                // looking at a bugbot from this message, we're probably missing that key in OnyxKeys::KEYS_REQUIRING_EMPTY_OBJECT
+                Logger.logAlert(`[ENSURE_BUGBOT] Onyx merge called on key "${key}" whose existing value is an empty array. Will coerce to object.`);
+            }
+            if (!isCompatible) {
+                Logger.logAlert(logMessages.incompatibleUpdateAlert(key, 'merge', existingValueType, newValueType));
+            }
+            return isCompatible;
+        });
+
+        if (!validChanges.length) {
+            return Promise.resolve(undefined);
+        }
+
+        // If the last change is null, we can just delete the key.
+        // Therefore, we don't need to further broadcast and update the value so we can return early.
+        if (validChanges.at(-1) === null) {
+            OnyxUtils.remove(key);
+            OnyxUtils.logKeyRemoved(OnyxUtils.METHOD.MERGE, key);
+            return Promise.resolve(undefined);
+        }
+
+        return OnyxMerge.applyMerge(key, existingValue, validChanges);
+    } catch (error) {
+        Logger.logAlert(`An error occurred while applying merge for key: ${key}, Error: ${error instanceof Error ? error.toString() : String(error)}`);
+        return Promise.resolve(undefined);
+    }
+}
+
+/**
+ * Merges `changes` into `key` as part of an `Onyx.update`, synchronously writing the cache. An `Onyx.merge` still
+ * queued for the key was called after the update, so it is left to apply on top once it runs.
+ */
+function mergeInUpdate(key: OnyxKey, changes: Array<OnyxValue<OnyxKey>>): Promise<void> {
+    if (OnyxUtils.isSkippableCollectionMember(key)) {
+        return Promise.resolve();
+    }
+
+    // Top-level undefined values are ignored, as in `Onyx.merge`.
+    const definedChanges = changes.filter((change) => change !== undefined);
+    if (!definedChanges.length) {
+        return Promise.resolve();
+    }
+
+    const existingValue = cache.hasCacheForKey(key) ? cache.get(key) : undefined;
+    return applyMergeChanges(key, existingValue, definedChanges).then((result) => {
+        if (!result) {
+            return;
+        }
+        OnyxUtils.sendActionToDevTools(OnyxUtils.METHOD.MERGE, key, definedChanges.at(-1), result.mergedValue);
+    });
+}
+
+/**
+ * Loads what `Onyx.update` reads from storage, so it can then apply its writes synchronously: the persisted key
+ * index when it has not been read yet. The cache is hydrated eagerly, so merge targets need no read.
+ * Returns `undefined` when there is nothing to load.
+ */
+function prepareSynchronousApply(): Promise<void> | undefined {
+    if (cache.getAllKeys().size > 0) {
+        return undefined;
+    }
+    return OnyxUtils.getAllKeys().then(() => undefined);
 }
 
 /**
@@ -319,18 +453,10 @@ function merge<TKey extends OnyxKey>(key: TKey, changes: OnyxMergeInput<TKey>): 
     return PendingWrites.trackPendingWrite(
         key,
         OnyxUtils.afterInit(() => {
-            const skippableCollectionMemberIDs = OnyxUtils.getSkippableCollectionMemberIDs();
-            if (skippableCollectionMemberIDs.size) {
-                try {
-                    const [, collectionMemberID] = OnyxKeys.splitCollectionMemberKey(key);
-                    if (skippableCollectionMemberIDs.has(collectionMemberID)) {
-                        // The key is a skippable one, so we set the new changes to undefined.
-                        // eslint-disable-next-line no-param-reassign
-                        changes = undefined;
-                    }
-                } catch (e) {
-                    // The key is not a collection one or something went wrong during split, so we proceed with the function's logic.
-                }
+            if (OnyxUtils.isSkippableCollectionMember(key)) {
+                // The key is a skippable one, so we set the new changes to undefined.
+                // eslint-disable-next-line no-param-reassign
+                changes = undefined;
             }
 
             const mergeQueue = OnyxUtils.getMergeQueue();
@@ -346,19 +472,26 @@ function merge<TKey extends OnyxKey>(key: TKey, changes: OnyxMergeInput<TKey>): 
             // existing value to prevent a race condition. Using the initial value from storage in subsequent
             // merge attempts will lead to an incorrect final merged value.
             if (mergeQueue[key]) {
-                mergeQueue[key].push(changes);
-                return mergeQueuePromise[key];
+                if (delayedUpdateAtMergeQueueStart.get(mergeQueue[key]) === OnyxUtils.getLastDelayedUpdate()) {
+                    mergeQueue[key].push(changes);
+                    return mergeQueuePromise[key];
+                }
+
+                const clearResets = trackClearResets();
+                return OnyxUtils.scheduleUpdate(undefined, () => {
+                    clearResets.stop();
+                    return clearResets.wasReset(key) ? Promise.resolve() : OnyxUtils.preservePendingMerges(() => mergeInUpdate(key, [changes]));
+                });
             }
             const queuedChanges: Array<OnyxValue<OnyxKey>> = [changes];
             mergeQueue[key] = queuedChanges;
 
             // Eager hydration means an uncached key has nothing stored, and a storage round trip would land
             // this write after the same update's cached keys, where subscribers can see a half-applied batch.
-            // A running `Onyx.clear` resets keys, so read what it leaves.
+            // A running `Onyx.clear` resets keys, so read what it leaves. An `Onyx.update` still waiting to apply
+            // was called before this merge, so the merge waits for it to keep call order.
             const readMergeBase = () => (cache.hasCacheForKey(key) ? (cache.get(key) as OnyxValue<TKey>) : undefined);
-            const pendingClear = cache.getTaskPromise(TASK.CLEAR);
-
-            mergeQueuePromise[key] = (pendingClear ? pendingClear.then(readMergeBase) : Promise.resolve(readMergeBase())).then((valueFromGet) => {
+            const applyQueuedChanges = (valueFromGet: OnyxValue<TKey> | undefined): Promise<void> => {
                 // Calls to Onyx.set after a merge will terminate the current merge process and clear the merge queue
                 if (mergeQueue[key] !== queuedChanges) {
                     return Promise.resolve();
@@ -368,47 +501,33 @@ function merge<TKey extends OnyxKey>(key: TKey, changes: OnyxMergeInput<TKey>): 
                 // can land between the read above and this callback running. Applying the delta on top of the value
                 // captured back then and broadcasting it would overwrite those writes wholesale, so re-read the cache.
                 const baseValue = OnyxUtils.hasStaleMergeRead(queuedChanges) ? undefined : valueFromGet;
-                const existingValue = cache.hasCacheForKey(key) ? (cache.get(key) as OnyxInput<TKey> | undefined) : baseValue;
+                const existingValue = cache.hasCacheForKey(key) ? (cache.get(key) as OnyxInput<TKey>) : baseValue;
 
-                try {
-                    const validChanges = mergeQueue[key].filter((change) => {
-                        const {isCompatible, existingValueType, newValueType, isEmptyArrayCoercion} = utils.checkCompatibilityWithExistingValue(change, existingValue);
-                        if (isEmptyArrayCoercion) {
-                            // Merging an object into an empty array isn't semantically correct, but we allow it
-                            // in case we accidentally encoded an empty object as an empty array in PHP. If you're
-                            // looking at a bugbot from this message, we're probably missing that key in OnyxKeys::KEYS_REQUIRING_EMPTY_OBJECT
-                            Logger.logAlert(`[ENSURE_BUGBOT] Onyx merge called on key "${key}" whose existing value is an empty array. Will coerce to object.`);
-                        }
-                        if (!isCompatible) {
-                            Logger.logAlert(logMessages.incompatibleUpdateAlert(key, 'merge', existingValueType, newValueType));
-                        }
-                        return isCompatible;
-                    }) as Array<OnyxInput<TKey>>;
+                // Clean up the write queue, so we don't apply these changes again.
+                delete mergeQueue[key];
+                delete mergeQueuePromise[key];
 
-                    // Clean up the write queue, so we don't apply these changes again.
-                    delete mergeQueue[key];
-                    delete mergeQueuePromise[key];
-
-                    if (!validChanges.length) {
-                        return Promise.resolve();
+                return applyMergeChanges(key, existingValue, queuedChanges).then((result) => {
+                    if (!result) {
+                        return;
                     }
+                    OnyxUtils.sendActionToDevTools(OnyxUtils.METHOD.MERGE, key, changes, result.mergedValue);
+                });
+            };
 
-                    // If the last change is null, we can just delete the key.
-                    // Therefore, we don't need to further broadcast and update the value so we can return early.
-                    if (validChanges.at(-1) === null) {
-                        OnyxUtils.remove(key);
-                        OnyxUtils.logKeyRemoved(OnyxUtils.METHOD.MERGE, key);
-                        return Promise.resolve();
-                    }
-
-                    return OnyxMerge.applyMerge(key, existingValue, validChanges).then(({mergedValue}) => {
-                        OnyxUtils.sendActionToDevTools(OnyxUtils.METHOD.MERGE, key, changes, mergedValue);
-                    });
-                } catch (error) {
-                    Logger.logAlert(`An error occurred while applying merge for key: ${key}, Error: ${error instanceof Error ? error.toString() : String(error)}`);
-                    return Promise.resolve();
-                }
-            });
+            const pendingClear = cache.getTaskPromise(TASK.CLEAR);
+            if (OnyxUtils.getLastDelayedUpdate()) {
+                // Joins the queue of delayed updates, so an update called after this merge cannot apply before it.
+                const settledClear = pendingClear?.then(
+                    () => undefined,
+                    () => undefined,
+                );
+                mergeQueuePromise[key] = OnyxUtils.scheduleUpdate(settledClear, () => applyQueuedChanges(readMergeBase()));
+            } else {
+                const mergeBase = pendingClear ? pendingClear.then(readMergeBase) : Promise.resolve(readMergeBase());
+                mergeQueuePromise[key] = mergeBase.then(applyQueuedChanges);
+            }
+            delayedUpdateAtMergeQueueStart.set(queuedChanges, OnyxUtils.getLastDelayedUpdate());
 
             return mergeQueuePromise[key];
         }),
@@ -431,7 +550,7 @@ function merge<TKey extends OnyxKey>(key: TKey, changes: OnyxMergeInput<TKey>): 
 function mergeCollection<TKey extends CollectionKeyBase>(collectionKey: TKey, collection: OnyxMergeCollectionInput<TKey>): Promise<void> {
     return PendingWrites.trackPendingWrite(
         Object.keys(collection),
-        OnyxUtils.afterInit(() => OnyxUtils.mergeCollectionWithPatches({collectionKey, collection})),
+        OnyxUtils.afterInit(() => afterDelayedUpdates((wasReset) => OnyxUtils.mergeCollectionWithPatches({collectionKey, collection: withoutResetKeys(collection, wasReset)}))),
     );
 }
 
@@ -457,6 +576,24 @@ function mergeCollection<TKey extends CollectionKeyBase>(collectionKey: TKey, co
  * @param keysToPreserve is a list of ONYXKEYS that should not be cleared with the rest of the data
  */
 function clear(keysToPreserve: OnyxKey[] = []): Promise<void> {
+    return clearInternal(keysToPreserve, false).promise;
+}
+
+type ClearResult = {
+    /** Resolves once the cache and storage are reset. */
+    promise: Promise<void>;
+
+    /** Notifies subscribers of the reset keys. Only set up when the notifications were deferred. */
+    notifyReset: () => void;
+};
+
+/**
+ * Implements `Onyx.clear`. With `deferNotifications`, subscribers are not notified when the clear finishes;
+ * the caller calls `notifyReset` instead, so `Onyx.update` can deliver the reset together with its own writes.
+ */
+function clearInternal(keysToPreserve: OnyxKey[], deferNotifications: boolean): ClearResult {
+    let notifyReset = () => {};
+
     // Writes can land while storage clears (e.g. a new sign-in's session), so record them to avoid clobbering them.
     // Matching on values instead would confuse them with reads refilling the cache from storage.
     const keysWrittenDuringClear = new Set<OnyxKey>();
@@ -469,6 +606,7 @@ function clear(keysToPreserve: OnyxKey[] = []): Promise<void> {
     const clearPromise = PendingWrites.trackPendingGlobalWrite(
         OnyxUtils.afterInit(() => {
             const pendingMergeEntries = OnyxUtils.getPendingMergeEntries(keysToPreserve);
+            const waitingWrites = [...clearResetsOfWaitingWrites];
             const defaultKeyStates = OnyxUtils.getDefaultKeyStates();
             const initialKeys = Object.keys(defaultKeyStates);
 
@@ -499,6 +637,9 @@ function clear(keysToPreserve: OnyxKey[] = []): Promise<void> {
                     };
 
                     OnyxUtils.cancelPendingMerges(pendingMergeEntries);
+                    for (const preservedKeysOfResets of waitingWrites) {
+                        preservedKeysOfResets.push(keysToPreserve);
+                    }
 
                     // The only keys that should not be cleared are:
                     // 1. Anything specifically passed in keysToPreserve (because some keys like language preferences, offline
@@ -578,25 +719,29 @@ function clear(keysToPreserve: OnyxKey[] = []): Promise<void> {
                             // Notify the subscribers for each key/value group so they can receive the new values.
                             // Keys written during the clear are skipped, their subscribers already have the newer value.
                             const resetKeys = [...Object.keys(keyValuesToResetIndividually), ...Object.values(keyValuesToResetAsCollection).flatMap((value) => Object.keys(value.newValues))];
-                            RamOnlySync.withoutSending(resetKeys, () => {
-                                for (const [key, value] of Object.entries(keyValuesToResetIndividually)) {
-                                    if (wasWrittenDuringClear(key)) {
-                                        continue;
+                            notifyReset = () =>
+                                RamOnlySync.withoutSending(resetKeys, () => {
+                                    for (const [key, value] of Object.entries(keyValuesToResetIndividually)) {
+                                        if (wasWrittenDuringClear(key)) {
+                                            continue;
+                                        }
+                                        OnyxUtils.notifyKey(key, value);
                                     }
-                                    OnyxUtils.notifyKey(key, value);
-                                }
-                                for (const [key, value] of Object.entries(keyValuesToResetAsCollection)) {
-                                    const writtenMemberKeys = Object.keys(value.newValues).filter(wasWrittenDuringClear);
-                                    for (const memberKey of writtenMemberKeys) {
-                                        delete value.newValues[memberKey];
-                                        delete value.oldValues[memberKey];
+                                    for (const [key, value] of Object.entries(keyValuesToResetAsCollection)) {
+                                        const writtenMemberKeys = Object.keys(value.newValues).filter(wasWrittenDuringClear);
+                                        for (const memberKey of writtenMemberKeys) {
+                                            delete value.newValues[memberKey];
+                                            delete value.oldValues[memberKey];
+                                        }
+                                        if (Object.keys(value.newValues).length === 0) {
+                                            continue;
+                                        }
+                                        OnyxUtils.notifyCollection(key, value.newValues, value.oldValues);
                                     }
-                                    if (Object.keys(value.newValues).length === 0) {
-                                        continue;
-                                    }
-                                    OnyxUtils.notifyCollection(key, value.newValues, value.oldValues);
-                                }
-                            });
+                                });
+                            if (!deferNotifications) {
+                                notifyReset();
+                            }
                         });
                 })
                 .then(() => undefined);
@@ -605,7 +750,7 @@ function clear(keysToPreserve: OnyxKey[] = []): Promise<void> {
         }),
     );
     clearPromise.then(removeWriteListener, removeWriteListener);
-    return clearPromise;
+    return {promise: clearPromise, notifyReset: () => notifyReset()};
 }
 
 /**
@@ -648,8 +793,8 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
                 }
             };
 
-            const promises: Array<() => Promise<void>> = [];
-            let clearPromise: Promise<void> | undefined;
+            const setCollectionOperations: Array<{collectionKey: TKey; collection: OnyxSetCollectionInput<TKey>}> = [];
+            const clearsInUpdate: ClearResult[] = [];
 
             const onyxMethods = Object.values(OnyxUtils.METHOD);
             for (const {onyxMethod, key, value} of data) {
@@ -679,7 +824,7 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
                             for (const collectionKey of collectionKeys) enqueueMergeOperation(collectionKey, mergedCollection[collectionKey]);
                         }
                     },
-                    [OnyxUtils.METHOD.SET_COLLECTION]: (k, v) => promises.push(() => setCollection(k as TKey, v as OnyxSetCollectionInput<TKey>)),
+                    [OnyxUtils.METHOD.SET_COLLECTION]: (k, v) => setCollectionOperations.push({collectionKey: k as TKey, collection: v as OnyxSetCollectionInput<TKey>}),
                     [OnyxUtils.METHOD.MULTI_SET]: (k, v) => {
                         if (typeof value !== 'object' || Array.isArray(value) || typeof value === 'function') {
                             Logger.logInfo(`Invalid value provided in Onyx multiSet. Value must be of type object. Skipping this operation.`);
@@ -689,88 +834,168 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
                         for (const [entryKey, entryValue] of Object.entries(v as Partial<OnyxInputKeyValueMapping>)) enqueueSetOperation(entryKey, entryValue);
                     },
                     [OnyxUtils.METHOD.CLEAR]: () => {
-                        clearPromise = clear();
+                        clearsInUpdate.push(clearInternal([], true));
                     },
                 };
 
                 handlers[onyxMethod](key, value);
             }
 
-            // Group all the collection-related keys and update each collection in a single `mergeCollection` call.
-            // This is needed to prevent multiple `mergeCollection` calls for the same collection and `merge` calls for the individual items of the said collection.
-            // This way, we ensure there is no race condition in the queued updates of the same key.
-            for (const collectionKey of OnyxKeys.getCollectionKeys()) {
-                const collectionItemKeys = Object.keys(updateQueue).filter((key) => OnyxKeys.isKeyMatch(collectionKey, key));
-                if (collectionItemKeys.length <= 1) {
-                    // If there are no items of this collection in the updateQueue, we should skip it.
-                    // If there is only one item, we should update it individually, therefore retain it in the updateQueue.
-                    continue;
+            // Applies every write of the update to the cache in one synchronous pass, holding subscriber
+            // notifications until all of them are in, so no subscriber sees the cache with only part of the
+            // update applied. Storage writes are issued as each write is applied, and the update resolves once
+            // they all settle.
+            let isResetNotified = false;
+            const notifyResets = () => {
+                if (isResetNotified) {
+                    return;
                 }
+                isResetNotified = true;
+                for (const clearInUpdate of clearsInUpdate) {
+                    clearInUpdate.notifyReset();
+                }
+            };
 
-                const batchedCollectionUpdates = collectionItemKeys.reduce(
-                    (queue: MixedOperationsQueue, key: string) => {
-                        const operations = updateQueue[key];
+            const clearResets = trackClearResets();
 
-                        // Remove the collection-related key from the updateQueue so that it won't be processed individually.
-                        delete updateQueue[key];
-
-                        const batchedChanges = OnyxUtils.mergeAndMarkChanges(operations);
-                        if (operations[0] === null) {
-                            // eslint-disable-next-line no-param-reassign
-                            queue.set[key] = batchedChanges.result;
-                        } else {
-                            // eslint-disable-next-line no-param-reassign
-                            queue.merge[key] = batchedChanges.result;
-                            if (batchedChanges.replaceNullPatches.length > 0) {
-                                // eslint-disable-next-line no-param-reassign
-                                queue.mergeReplaceNullPatches[key] = batchedChanges.replaceNullPatches;
-                            }
+            const applyUpdate = (): Promise<void> => {
+                try {
+                    for (const key of Object.keys(updateQueue)) {
+                        if (clearResets.wasReset(key)) {
+                            delete updateQueue[key];
                         }
-                        return queue;
-                    },
-                    {
-                        merge: {},
-                        mergeReplaceNullPatches: {},
-                        set: {},
-                    },
-                );
+                    }
 
-                if (!utils.isEmptyObject(batchedCollectionUpdates.merge)) {
-                    promises.push(() =>
-                        OnyxUtils.mergeCollectionWithPatches({
-                            collectionKey,
-                            collection: batchedCollectionUpdates.merge as OnyxMergeCollectionInput<OnyxKey>,
-                            mergeReplaceNullPatches: batchedCollectionUpdates.mergeReplaceNullPatches,
-                        }),
-                    );
+                    const persistedKeys = cache.getAllKeys();
+
+                    const mergeCollectionWrites: Array<() => Promise<void>> = [];
+                    const partialSetCollectionWrites: Array<() => Promise<void>> = [];
+                    const setWrites: Array<() => Promise<void>> = [];
+                    const mergeWrites: Array<() => Promise<void>> = [];
+
+                    // Group all the collection-related keys and update each collection in a single `mergeCollection` call.
+                    // This is needed to prevent multiple `mergeCollection` calls for the same collection and `merge` calls for the individual items of the said collection.
+                    // This way, we ensure there is no race condition in the queued updates of the same key.
+                    for (const collectionKey of OnyxKeys.getCollectionKeys()) {
+                        const collectionItemKeys = Object.keys(updateQueue).filter((key) => OnyxKeys.isKeyMatch(collectionKey, key));
+                        if (collectionItemKeys.length <= 1) {
+                            // If there are no items of this collection in the updateQueue, we should skip it.
+                            // If there is only one item, we should update it individually, therefore retain it in the updateQueue.
+                            continue;
+                        }
+
+                        const batchedCollectionUpdates = collectionItemKeys.reduce(
+                            (queue: MixedOperationsQueue, key: string) => {
+                                const operations = updateQueue[key];
+
+                                // Remove the collection-related key from the updateQueue so that it won't be processed individually.
+                                delete updateQueue[key];
+
+                                const batchedChanges = OnyxUtils.mergeAndMarkChanges(operations);
+                                if (operations[0] === null) {
+                                    // eslint-disable-next-line no-param-reassign
+                                    queue.set[key] = batchedChanges.result;
+                                } else {
+                                    // eslint-disable-next-line no-param-reassign
+                                    queue.merge[key] = batchedChanges.result;
+                                    if (batchedChanges.replaceNullPatches.length > 0) {
+                                        // eslint-disable-next-line no-param-reassign
+                                        queue.mergeReplaceNullPatches[key] = batchedChanges.replaceNullPatches;
+                                    }
+                                }
+                                return queue;
+                            },
+                            {
+                                merge: {},
+                                mergeReplaceNullPatches: {},
+                                set: {},
+                            },
+                        );
+
+                        if (!utils.isEmptyObject(batchedCollectionUpdates.merge)) {
+                            mergeCollectionWrites.push(() =>
+                                OnyxUtils.mergeCollectionWithPatches(
+                                    {
+                                        collectionKey,
+                                        collection: batchedCollectionUpdates.merge as OnyxMergeCollectionInput<OnyxKey>,
+                                        mergeReplaceNullPatches: batchedCollectionUpdates.mergeReplaceNullPatches,
+                                    },
+                                    undefined,
+                                    persistedKeys,
+                                ),
+                            );
+                        }
+                        if (!utils.isEmptyObject(batchedCollectionUpdates.set)) {
+                            partialSetCollectionWrites.push(() =>
+                                OnyxUtils.partialSetCollection({collectionKey, collection: batchedCollectionUpdates.set as OnyxSetCollectionInput<OnyxKey>}, undefined, persistedKeys),
+                            );
+                        }
+                    }
+
+                    for (const [key, operations] of Object.entries(updateQueue)) {
+                        if (operations[0] === null) {
+                            const batchedChanges = OnyxUtils.mergeChanges(operations).result;
+                            setWrites.push(() => OnyxUtils.setWithRetry({key, value: batchedChanges}));
+                            continue;
+                        }
+
+                        mergeWrites.push(() => mergeInUpdate(key, operations));
+                    }
+
+                    const snapshotWrites = OnyxUtils.updateSnapshots(data, (key, changes) => mergeInUpdate(key, [changes]));
+
+                    const setCollectionWrites = setCollectionOperations
+                        .filter(({collectionKey, collection}) => !wasCollectionReset(collectionKey, collection, clearResets.wasReset))
+                        .map(
+                            ({collectionKey, collection}) =>
+                                () =>
+                                    OnyxUtils.setCollectionWithRetry({collectionKey, collection: withoutResetKeys(collection, clearResets.wasReset)}, undefined, persistedKeys),
+                        );
+
+                    // The order decides which keys a collection gains first, and so the key order of its members.
+                    // Snapshot updates run first so the snapshot data is updated before the loading state in the snapshot,
+                    // and a set of a snapshot key in the same update replaces them.
+                    const writes = [...snapshotWrites, ...setCollectionWrites, ...setWrites, ...partialSetCollectionWrites, ...mergeWrites, ...mergeCollectionWrites];
+                    // A write that throws is skipped, so the rest of the update still applies.
+                    const runWrite = (write: () => Promise<void>): Promise<void> => {
+                        try {
+                            return write();
+                        } catch (error) {
+                            Logger.logAlert(`Onyx.update failed to apply a write. Error: ${error instanceof Error ? error.toString() : String(error)}`);
+                            return Promise.resolve();
+                        }
+                    };
+                    const storageWrites = onyxSubscriptionManager.batch(() => {
+                        // The update's own clears reset the cache before these writes, so they are delivered together.
+                        notifyResets();
+                        return OnyxUtils.preservePendingMerges(() => writes.map(runWrite));
+                    });
+
+                    return Promise.all(storageWrites).then(() => undefined);
+                } catch (error) {
+                    notifyResets();
+                    return Promise.reject(error);
                 }
-                if (!utils.isEmptyObject(batchedCollectionUpdates.set)) {
-                    promises.push(() => OnyxUtils.partialSetCollection({collectionKey, collection: batchedCollectionUpdates.set as OnyxSetCollectionInput<OnyxKey>}));
-                }
-            }
+            };
 
-            for (const [key, operations] of Object.entries(updateQueue)) {
-                if (operations[0] === null) {
-                    const batchedChanges = OnyxUtils.mergeChanges(operations).result;
-                    promises.push(() => set(key, batchedChanges));
-                    continue;
-                }
+            // A running `Onyx.clear`, including one issued by this update, resets keys, so the update applies to what it leaves.
+            // A clear the update did not issue still applies the update when it fails, as the update never depended on it.
+            const externalClear = cache.getTaskPromise(TASK.CLEAR);
+            const pendingClear =
+                clearsInUpdate.length > 0
+                    ? Promise.all(clearsInUpdate.map((clearInUpdate) => clearInUpdate.promise)).then(() => prepareSynchronousApply())
+                    : externalClear?.then(
+                          () => prepareSynchronousApply(),
+                          () => prepareSynchronousApply(),
+                      );
+            const preparation = pendingClear ?? prepareSynchronousApply();
 
-                for (const operation of operations) {
-                    promises.push(() => merge(key, operation));
-                }
-            }
-
-            // A clear in this batch has to run before the snapshots are read, or a cleared snapshot is merged back as data without its search info
-            const snapshotPromises = clearPromise ? undefined : OnyxUtils.updateSnapshots(data, merge);
-
-            return (clearPromise ?? Promise.resolve())
-                .then(() => {
-                    // We need to run the snapshot updates before the other updates so the snapshot data can be updated before the loading state in the snapshot
-                    const finalPromises = (snapshotPromises ?? OnyxUtils.updateSnapshots(data, merge)).concat(promises);
-                    return Promise.all(finalPromises.map((p) => p()));
-                })
-                .then(() => undefined);
+            // The update applies a microtask after the call, as it always has, so code running right after
+            // `Onyx.update()` still reads the values from before it. An `Onyx.merge` called earlier has its own
+            // microtask scheduled first, so it lands before the update.
+            const scheduledUpdate = OnyxUtils.scheduleUpdate(preparation, applyUpdate);
+            scheduledUpdate.then(clearResets.stop, clearResets.stop);
+            return scheduledUpdate;
         }),
     );
 }
@@ -791,7 +1016,13 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
 function setCollection<TKey extends CollectionKeyBase>(collectionKey: TKey, collection: OnyxSetCollectionInput<TKey>): Promise<void> {
     return PendingWrites.trackPendingWrite(
         Object.keys(collection),
-        OnyxUtils.afterInit(() => OnyxUtils.setCollectionWithRetry({collectionKey, collection})),
+        OnyxUtils.afterInit(() =>
+            afterDelayedUpdates((wasReset) =>
+                wasCollectionReset(collectionKey, collection, wasReset)
+                    ? Promise.resolve()
+                    : OnyxUtils.setCollectionWithRetry({collectionKey, collection: withoutResetKeys(collection, wasReset)}),
+            ),
+        ),
     );
 }
 

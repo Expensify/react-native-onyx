@@ -115,7 +115,7 @@ function useOnyxState<TReturnValue>(selector: UseOnyxStateSelector<TReturnValue>
     const subscribe = useCallback((onStoreChange: () => void) => {
         // React subscribes after the commit, so the snapshot behind the committed value is already there.
         let subscribedReads = committedSnapshotterRef.current?.peek()?.readValues ?? NO_READS;
-        let subscription: Subscription | null = onyxSubscriptionManager.subscribe([...subscribedReads.keys()], handleStoreChange);
+        let subscription: Subscription | null = onyxSubscriptionManager.subscribe([...subscribedReads.keys()], handleStoreChange, true);
 
         // Subscribes to keys the selector's latest run started reading and unsubscribes from keys it stopped reading.
         function syncKeys() {
