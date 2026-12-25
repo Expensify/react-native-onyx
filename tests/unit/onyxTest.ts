@@ -48,7 +48,7 @@ describe('Onyx', () => {
             },
             ramOnlyKeys: [ONYX_KEYS.RAM_ONLY_TEST_KEY, ONYX_KEYS.COLLECTION.RAM_ONLY_COLLECTION, ONYX_KEYS.RAM_ONLY_WITH_INITIAL_VALUE],
             skippableCollectionMemberIDs: ['skippable-id'],
-            snapshotMergeKeys: ['pendingAction', 'pendingFields'],
+            snapshotMergeKeys: ['pendingAction', 'pendingFields', 'receipt'],
         });
     });
 
@@ -1677,11 +1677,11 @@ describe('Onyx', () => {
     describe('allowlisted Snapshot keys on SET', () => {
         const cat = `${ONYX_KEYS.COLLECTION.ANIMALS}cat`;
         const snapshot1 = `${ONYX_KEYS.COLLECTION.SNAPSHOT}1`;
-        const pendingCat = {name: 'Fluffy', searchOnly: 'kept', pendingAction: 'delete', pendingFields: {preview: 'delete', name: 'update'}};
+        const pendingCat = {name: 'Fluffy', pendingAction: 'delete', pendingFields: {preview: 'delete', name: 'update'}};
 
-        const updateCatInSnapshot = async (updates: Array<OnyxUpdate<OnyxKey>>) => {
-            await Onyx.set(cat, {name: 'Fluffy'});
-            await Onyx.set(snapshot1, {data: {[cat]: pendingCat}});
+        const updateCatInSnapshot = async (updates: Array<OnyxUpdate<OnyxKey>>, liveCat: Record<string, unknown> = pendingCat, snapshotCat: Record<string, unknown> = pendingCat) => {
+            await Onyx.set(cat, liveCat);
+            await Onyx.set(snapshot1, {data: {[cat]: {...snapshotCat, searchOnly: 'kept'}}});
             let snapshot: unknown;
             Onyx.connect({
                 key: snapshot1,
@@ -1704,18 +1704,28 @@ describe('Onyx', () => {
             expect(snapshot).toEqual({data: {[cat]: {name: 'Kitty', searchOnly: 'kept', pendingFields: {name: 'update'}}}});
         });
 
+        it('should keep an allowlisted key that only the Snapshot has', async () => {
+            const receipt = {source: 'receipt.jpg'};
+            const snapshot = await updateCatInSnapshot([{key: cat, value: {name: 'Kitty'}, onyxMethod: Onyx.METHOD.SET}], pendingCat, {...pendingCat, receipt});
+            expect(snapshot).toEqual({data: {[cat]: {name: 'Kitty', searchOnly: 'kept', receipt}}});
+        });
+
         it('should drop allowlisted keys merged before the SET and keep the ones merged after it', async () => {
-            const snapshot = await updateCatInSnapshot([
-                {key: cat, value: {pendingAction: 'update'}, onyxMethod: Onyx.METHOD.MERGE},
-                {key: cat, value: {name: 'Kitty'}, onyxMethod: Onyx.METHOD.SET},
-                {key: cat, value: {pendingFields: {name: 'add'}}, onyxMethod: Onyx.METHOD.MERGE},
-            ]);
+            const snapshot = await updateCatInSnapshot(
+                [
+                    {key: cat, value: {pendingAction: 'update'}, onyxMethod: Onyx.METHOD.MERGE},
+                    {key: cat, value: {name: 'Kitty'}, onyxMethod: Onyx.METHOD.SET},
+                    {key: cat, value: {pendingFields: {name: 'add'}}, onyxMethod: Onyx.METHOD.MERGE},
+                ],
+                {name: 'Fluffy'},
+                {name: 'Fluffy'},
+            );
             expect(snapshot).toEqual({data: {[cat]: {name: 'Kitty', searchOnly: 'kept', pendingFields: {name: 'add'}}}});
         });
 
         it('should keep allowlisted keys on MERGE', async () => {
             const snapshot = await updateCatInSnapshot([{key: cat, value: {name: 'Kitty'}, onyxMethod: Onyx.METHOD.MERGE}]);
-            expect(snapshot).toEqual({data: {[cat]: {...pendingCat, name: 'Kitty'}}});
+            expect(snapshot).toEqual({data: {[cat]: {...pendingCat, name: 'Kitty', searchOnly: 'kept'}}});
         });
     });
 

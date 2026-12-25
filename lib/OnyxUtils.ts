@@ -1013,7 +1013,6 @@ function updateSnapshots<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>, me
 
     const snapshotCollection = getCachedCollection(snapshotCollectionKey);
     const allowedNewKeys = getSnapshotMergeKeys();
-    const clearedAllowedKeys = Object.fromEntries([...allowedNewKeys].map((allowedKey) => [allowedKey, null]));
 
     // Multiset entries are keyless but update every key of their payload, so expand them into
     // per-key entries to keep cached snapshots in sync with the real Onyx data.
@@ -1066,13 +1065,21 @@ function updateSnapshots<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>, me
                 continue;
             }
 
-            // A SET replaces the whole value, so the allowed keys it leaves out have to be cleared or the snapshot keeps showing them.
-            // The other missing fields are kept, because snapshots can hold fields that the key itself never had.
-            const isSet = onyxMethod === METHOD.SET && allowedNewKeys.size > 0;
-            if (isSet) {
-                clearedData[key] = clearedAllowedKeys;
-            }
             const oldValue = updatedData[key] || {};
+
+            // A SET replaces the whole value, so the allowed keys that the key had until now have to be cleared first or the snapshot keeps showing them.
+            // Allowed keys that only the snapshot has are kept, because the SET didn't remove them.
+            const replacedKeys: Record<string, null> = {};
+            if (onyxMethod === METHOD.SET) {
+                for (const previousKey of [...Object.keys(cache.get(key) ?? {}), ...Object.keys(oldValue)]) {
+                    if (allowedNewKeys.has(previousKey)) {
+                        replacedKeys[previousKey] = null;
+                    }
+                }
+                if (!utils.isEmptyObject(replacedKeys)) {
+                    clearedData[key] = replacedKeys;
+                }
+            }
 
             // Snapshot entries are stored as a "shape" of the last known data per key, so by default we only
             // merge fields that already exist in the snapshot to avoid unintentionally bloating snapshot data.
@@ -1084,7 +1091,7 @@ function updateSnapshots<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>, me
 
             // Define an own property even if the key matches an inherited setter.
             Object.defineProperty(updatedData, key, {
-                value: Object.assign(oldValue, isSet ? clearedAllowedKeys : {}, newValue),
+                value: Object.assign(oldValue, replacedKeys, newValue),
                 configurable: true,
                 enumerable: true,
                 writable: true,
