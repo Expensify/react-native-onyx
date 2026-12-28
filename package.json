@@ -30,15 +30,15 @@
   "scripts": {
     "prepare": "npm run build && if git rev-parse --git-dir >/dev/null 2>&1; then lefthook install; fi",
     "lint": "node config/oxlint/lint.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsrs --noEmit",
     "test": "jest",
     "test:lint": "node --test config/oxlint/seatbelt.test.mjs",
-    "test:types": "npm run build && tsc --noEmit --project tsconfig.test.json",
+    "test:types": "npm run build && tsrs --noEmit --project tsconfig.test.json",
     "perf-test": "npx reassure",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsrs -p tsconfig.build.json",
     "build:watch": "nodemon --watch lib --ext js,json,ts,tsx --exec \"npm run build && npm pack\"",
     "prebuild:docs": "npm run build",
-    "build:docs": "ts-node buildDocs.ts",
+    "build:docs": "bun buildDocs.ts",
     "lint-tests": "node config/oxlint/lint.mjs tests",
     "fmt": "oxfmt --write .",
     "gh-actions-build": "./.github/scripts/buildActions.sh"
@@ -94,7 +94,6 @@
     "nodemon": "^3.0.3",
     "oxfmt": "^0.67.0",
     "oxlint": "1.95.0",
-    "oxlint-tsgolint": "7.0.2009",
     "prop-types": "^15.7.2",
     "react": "18.2.0",
     "react-native": "0.76.3",
@@ -103,9 +102,8 @@
     "react-native-nitro-sqlite": "10.5.0",
     "react-test-renderer": "18.2.0",
     "reassure": "1.6.0",
-    "ts-node": "^10.9.2",
-    "type-fest": "^3.12.0",
-    "typescript": "^5.9.2"
+    "tsrs": "7.1.0",
+    "type-fest": "^3.12.0"
   },
   "peerDependencies": {
     "idb-keyval": "^6.2.1",
