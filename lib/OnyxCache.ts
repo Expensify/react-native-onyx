@@ -31,13 +31,6 @@ const CACHE_MERGE_OPTIONS: FastMergeOptions = {
     isTargetNormalized: true,
 };
 
-/** Detects a broken cache invariant before the merge skips untouched fields. */
-function checkCachedMergeTarget(key: OnyxKey, value: unknown): void {
-    if (process.env.NODE_ENV === 'development' && utils.needsNormalization(value)) {
-        Logger.logAlert(`Cached value for key "${key}" needs normalization. Onyx values must not be mutated in place.`);
-    }
-}
-
 // Task constants
 const TASK = {
     GET: 'get',
@@ -297,7 +290,6 @@ class OnyxCache {
                     // loaded from disk is the merge source, so it wins on any overlapping leaf key.
                     // Note: this only covers non-null writes. A `cache.set(key, null)` that lands before hydrate
                     // clears the nullish marker too, so a deletion racing init is still undone - same as before.
-                    checkCachedMergeTarget(key, existing);
                     const merged = utils.fastMerge(existing, value, CACHE_MERGE_OPTIONS).result;
 
                     // fastMerge is reference-stable: returns the original target when
@@ -362,7 +354,6 @@ class OnyxCache {
 
                 // Per-key merge instead of spreading the entire storageMap
                 const existing = this.storageMap[key];
-                checkCachedMergeTarget(key, existing);
                 const merged = utils.fastMerge(existing, value, CACHE_MERGE_OPTIONS).result;
 
                 // fastMerge is reference-stable: returns the original target when
