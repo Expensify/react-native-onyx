@@ -36,7 +36,7 @@ type FastMergeOptions = {
      * only the keys in the source until it needs to copy the target.
      * Only applies with "shouldRemoveNestedNulls" and outside "mark" mode.
      */
-    isTargetNormalized?: boolean;
+    targetHasNoNestedNullishValues?: boolean;
 };
 
 type FastMergeMetadata = {
@@ -76,16 +76,10 @@ function fastMerge<TValue>(target: TValue, source: TValue, options?: FastMergeOp
         return {result, replaceNullPatches: metadata.replaceNullPatches};
     }
 
-    const canMergeIntoNormalizedTarget =
-        options?.isTargetNormalized &&
-        options.shouldRemoveNestedNulls &&
-        options.objectRemovalMode !== 'mark' &&
-        isPlainObject(target) &&
-        !Object.hasOwn(target, '__proto__') &&
-        !Object.hasOwn(source, '__proto__');
+    const canMergeIntoNullishFreeTarget = options?.targetHasNoNestedNullishValues && options.shouldRemoveNestedNulls && options.objectRemovalMode !== 'mark' && isPlainObject(target);
 
-    const mergedValue = canMergeIntoNormalizedTarget
-        ? mergeIntoNormalizedTarget(target, source, options, metadata, basePath)
+    const mergedValue = canMergeIntoNullishFreeTarget
+        ? mergeIntoNullishFreeTarget(target, source, options, metadata, basePath)
         : mergeObject(
               target,
               source,
@@ -239,8 +233,8 @@ function copyMergeTarget(target: Record<string, unknown>): Record<string, unknow
     return copy;
 }
 
-/** Merges into an already normalized plain object, copying it only on a change. */
-function mergeIntoNormalizedTarget(
+/** Merges into a plain object with no nested nullish values, copying it only on a change. */
+function mergeIntoNullishFreeTarget(
     target: Record<string, unknown>,
     source: Record<string, unknown>,
     options: FastMergeOptions,
@@ -312,7 +306,7 @@ function mergeIntoNormalizedTarget(
         return result ?? target;
     }
 
-    // Rebuild rather than using delete, which can put objects into dictionary mode.
+    // Rebuild to preserve fast property access; deleting keys can make engines use a slower property table.
     const merged = result ?? target;
     const resultWithoutRemovedKeys: Record<string, unknown> = {};
     for (const key of Object.keys(merged)) {

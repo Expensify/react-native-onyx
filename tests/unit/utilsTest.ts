@@ -800,9 +800,9 @@ describe('removeNestedNullValues with a null-free reference', () => {
     });
 });
 
-describe('fastMerge with a normalized target', () => {
+describe('fastMerge with a nullish-free target', () => {
     const CACHE_OPTIONS = {shouldRemoveNestedNulls: true, objectRemovalMode: 'replace', shouldKeepEqualArrays: true} as const;
-    const NORMALIZED = {...CACHE_OPTIONS, isTargetNormalized: true} as const;
+    const NULLISH_FREE = {...CACHE_OPTIONS, targetHasNoNestedNullishValues: true} as const;
     const MARK = utils.ONYX_INTERNALS__REPLACE_OBJECT_MARK;
 
     function isRecord(value: Value): value is Record<string, Value> {
@@ -850,7 +850,7 @@ describe('fastMerge with a normalized target', () => {
 
             for (const shouldKeepEqualArrays of [true, false]) {
                 const expected = utils.fastMerge(target, source, {...CACHE_OPTIONS, shouldKeepEqualArrays}).result;
-                const actual = utils.fastMerge(target, source, {...NORMALIZED, shouldKeepEqualArrays}).result;
+                const actual = utils.fastMerge(target, source, {...NULLISH_FREE, shouldKeepEqualArrays}).result;
 
                 expect(actual).toStrictEqual(expected);
                 expect(describeReferences(actual, target, source)).toStrictEqual(describeReferences(expected, target, source));
@@ -860,45 +860,45 @@ describe('fastMerge with a normalized target', () => {
 
     it('returns the target when the source changes nothing', () => {
         const target = {a: 1, b: {c: [1, {d: 2}]}};
-        expect(utils.fastMerge<GenericDeepRecord>(target, {a: 1, b: {c: [1, {d: 2}]}, missing: null, ignored: undefined}, NORMALIZED).result).toBe(target);
+        expect(utils.fastMerge<GenericDeepRecord>(target, {a: 1, b: {c: [1, {d: 2}]}, missing: null, ignored: undefined}, NULLISH_FREE).result).toBe(target);
     });
 
     it('takes the source array without comparing it when a sibling changes or is removed', () => {
         const target = {a: [1], b: 1};
         const changed = {a: [1], b: 2};
         const removed = {a: [1], b: null};
-        expect(utils.fastMerge<GenericDeepRecord>(target, changed, NORMALIZED).result.a).toBe(changed.a);
-        expect(utils.fastMerge<GenericDeepRecord>(target, removed, NORMALIZED).result.a).toBe(removed.a);
+        expect(utils.fastMerge<GenericDeepRecord>(target, changed, NULLISH_FREE).result.a).toBe(changed.a);
+        expect(utils.fastMerge<GenericDeepRecord>(target, removed, NULLISH_FREE).result.a).toBe(removed.a);
     });
 
     it('replaces a marked object and drops the mark and nested nulls', () => {
-        const result = utils.fastMerge<GenericDeepRecord>({a: {old: 1}, b: 1}, {a: {[MARK]: true, x: 1, y: {z: null}}}, NORMALIZED).result;
+        const result = utils.fastMerge<GenericDeepRecord>({a: {old: 1}, b: 1}, {a: {[MARK]: true, x: 1, y: {z: null}}}, NULLISH_FREE).result;
         expect(result).toStrictEqual({a: {x: 1, y: {}}, b: 1});
     });
 
     it('replaces a marked object even when the source shares its parent reference', () => {
         const target = {a: {x: {[MARK]: true, y: 1}}};
-        const result = utils.fastMerge<GenericDeepRecord>(target, {a: target.a}, NORMALIZED).result;
+        const result = utils.fastMerge<GenericDeepRecord>(target, {a: target.a}, NULLISH_FREE).result;
         expect(result).toStrictEqual({a: {x: {y: 1}}});
         expect(result.a).not.toBe(target.a);
     });
 
     it('uses the source sign for zero only when another field changes', () => {
         const target = {a: -0, b: 1};
-        expect(utils.fastMerge(target, {a: 0, b: 1}, NORMALIZED).result).toBe(target);
-        expect(utils.fastMerge(target, {a: 0, b: 2}, NORMALIZED).result.a).toBe(0);
+        expect(utils.fastMerge(target, {a: 0, b: 1}, NULLISH_FREE).result).toBe(target);
+        expect(utils.fastMerge(target, {a: 0, b: 2}, NULLISH_FREE).result.a).toBe(0);
     });
 
     it('copies only enumerable string keys when the target changes', () => {
         const symbol = Symbol('other');
         const target = {a: 1, [symbol]: 2};
-        expect(utils.fastMerge<GenericDeepRecord>(target, {a: 1}, NORMALIZED).result).toBe(target);
-        expect(utils.fastMerge<GenericDeepRecord>(target, {a: 2}, NORMALIZED).result).toStrictEqual({a: 2});
+        expect(utils.fastMerge<GenericDeepRecord>(target, {a: 1}, NULLISH_FREE).result).toBe(target);
+        expect(utils.fastMerge<GenericDeepRecord>(target, {a: 2}, NULLISH_FREE).result).toStrictEqual({a: 2});
     });
 
     it('does not put the source object itself in the result', () => {
         const source = {a: {b: 1}};
-        const result = utils.fastMerge<GenericDeepRecord>({}, source, NORMALIZED).result;
+        const result = utils.fastMerge<GenericDeepRecord>({}, source, NULLISH_FREE).result;
         expect(result.a).toStrictEqual(source.a);
         expect(result.a).not.toBe(source.a);
     });
@@ -906,8 +906,8 @@ describe('fastMerge with a normalized target', () => {
     it('ignores the option in "mark" mode and when nulls are kept', () => {
         const target = {a: null, b: 1} as GenericDeepRecord;
         const source = {a: {c: 1}};
-        const marked = utils.fastMerge(target, source, {objectRemovalMode: 'mark', shouldRemoveNestedNulls: true, isTargetNormalized: true});
+        const marked = utils.fastMerge(target, source, {objectRemovalMode: 'mark', shouldRemoveNestedNulls: true, targetHasNoNestedNullishValues: true});
         expect(marked.replaceNullPatches).toStrictEqual([[['a'], {c: 1}]]);
-        expect(utils.fastMerge<GenericDeepRecord>({b: 1}, {b: null}, {isTargetNormalized: true}).result).toStrictEqual({b: null});
+        expect(utils.fastMerge<GenericDeepRecord>({b: 1}, {b: null}, {targetHasNoNestedNullishValues: true}).result).toStrictEqual({b: null});
     });
 });

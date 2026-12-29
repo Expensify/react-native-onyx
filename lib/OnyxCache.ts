@@ -20,15 +20,15 @@ const FROZEN_EMPTY_COLLECTION: Readonly<NonUndefined<OnyxCollection<KeyValueMapp
 
 /**
  * Merge options shared by every cache write path (`merge()` and `hydrate()`'s fallback), so the
- * three call sites can't drift apart. Cached values must never hold nested null or undefined properties, and a source
- * object carrying the replace mark must replace the target object rather than merge into it.
+ * three call sites can't drift apart. Cached values must never hold nested null or undefined properties
+ * outside arrays. A source object carrying the replace mark replaces the target object.
  */
 const CACHE_MERGE_OPTIONS: FastMergeOptions = {
     shouldRemoveNestedNulls: true,
     objectRemovalMode: 'replace',
     // Keeps cached references of deep-equal arrays, so unchanged merges are no-ops.
     shouldKeepEqualArrays: true,
-    isTargetNormalized: true,
+    targetHasNoNestedNullishValues: true,
 };
 
 // Task constants
