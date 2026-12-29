@@ -20,11 +20,10 @@
 "../../lib/OnyxMerge/types.ts"	"typescript/no-redundant-type-constituents"	2
 "../../lib/OnyxSubscriptionManager.ts"	"typescript/restrict-template-expressions"	1
 "../../lib/OnyxUtils.ts"	"no-use-before-define"	28
-"../../lib/OnyxUtils.ts"	"typescript/no-redundant-type-constituents"	7
+"../../lib/OnyxUtils.ts"	"typescript/no-redundant-type-constituents"	3
 "../../lib/OnyxUtils.ts"	"typescript/no-unnecessary-type-assertion"	2
 "../../lib/OnyxUtils.ts"	"typescript/no-unsafe-argument"	5
-"../../lib/OnyxUtils.ts"	"typescript/no-unsafe-type-assertion"	23
-"../../lib/OnyxUtils.ts"	"typescript/non-nullable-type-assertion-style"	1
+"../../lib/OnyxUtils.ts"	"typescript/no-unsafe-type-assertion"	22
 "../../lib/OnyxUtils.ts"	"typescript/prefer-nullish-coalescing"	3
 "../../lib/StateMachine.ts"	"typescript/no-unsafe-type-assertion"	2
 "../../lib/storage/__mocks__/index.ts"	"typescript/no-unsafe-argument"	1
@@ -32,8 +31,8 @@
 "../../lib/storage/InstanceSync/index.web.ts"	"typescript/no-unsafe-type-assertion"	1
 "../../lib/storage/InstanceSync/index.web.ts"	"typescript/restrict-template-expressions"	1
 "../../lib/storage/providers/IDBKeyValProvider/index.ts"	"typescript/no-unsafe-return"	1
-"../../lib/storage/providers/IDBKeyValProvider/index.ts"	"typescript/no-unsafe-type-assertion"	3
-"../../lib/storage/providers/MemoryOnlyProvider.ts"	"typescript/no-unsafe-type-assertion"	5
+"../../lib/storage/providers/IDBKeyValProvider/index.ts"	"typescript/no-unsafe-type-assertion"	1
+"../../lib/storage/providers/MemoryOnlyProvider.ts"	"typescript/no-unsafe-type-assertion"	3
 "../../lib/storage/providers/SQLiteProvider.ts"	"hosted/naming-convention"	4
 "../../lib/storage/providers/SQLiteProvider.ts"	"typescript/no-unsafe-assignment"	1
 "../../lib/storage/providers/SQLiteProvider.ts"	"typescript/no-unsafe-return"	2
@@ -45,7 +44,7 @@
 "../../lib/useOnyx.ts"	"typescript/no-unsafe-type-assertion"	2
 "../../lib/utils.ts"	"hosted/naming-convention"	2
 "../../lib/utils.ts"	"typescript/no-redundant-type-constituents"	2
-"../../lib/utils.ts"	"typescript/no-unsafe-type-assertion"	9
+"../../lib/utils.ts"	"typescript/no-unsafe-type-assertion"	8
 "../../tests/perf-test/Onyx.perf-test.ts"	"typescript/no-unnecessary-type-assertion"	2
 "../../tests/perf-test/Onyx.perf-test.ts"	"typescript/no-unsafe-type-assertion"	1
 "../../tests/perf-test/Onyx.perf-test.ts"	"typescript/restrict-template-expressions"	1
