@@ -4815,6 +4815,21 @@ describe('null-free cache with init options', () => {
         return Onyx.clear();
     });
 
+    it('persists the normalized default so a cold read from memory is safe to cache', async () => {
+        Onyx.init({
+            keys: ONYX_KEYS,
+            initialKeyStates: {[ONYX_KEYS.OTHER_TEST]: {nested: {obsolete: null, missing: undefined, kept: 1}, array: [null]}},
+        });
+
+        await Onyx.clear();
+        const cachedDefault = cache.get(ONYX_KEYS.OTHER_TEST);
+        cache.drop(ONYX_KEYS.OTHER_TEST);
+
+        expect(await StorageMock.getItem(ONYX_KEYS.OTHER_TEST)).toStrictEqual({nested: {kept: 1}, array: [null]});
+        expect(await OnyxUtils.get(ONYX_KEYS.OTHER_TEST)).toBe(cachedDefault);
+        expect(cache.get(ONYX_KEYS.OTHER_TEST)).toBe(cachedDefault);
+    });
+
     it('should reset a key to its default without nested nulls, keeping the same reference on every clear', async () => {
         // Given a default key state that holds nested nulls
         Onyx.init({
