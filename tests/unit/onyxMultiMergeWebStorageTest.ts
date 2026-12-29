@@ -1,6 +1,7 @@
 import OnyxCache from '../../lib/OnyxCache';
 import waitForPromisesToResolve from '../utils/waitForPromisesToResolve';
 import Storage from '../../lib/storage';
+import {mockSet} from '../../lib/storage/providers/MemoryOnlyProvider';
 import type MockedStorage from '../../lib/storage/__mocks__';
 import type OnyxInstance from '../../lib/Onyx';
 import type GenericCollection from '../utils/GenericCollection';
@@ -34,6 +35,18 @@ describe('Onyx.mergeCollection() and WebStorage', () => {
     });
 
     afterEach(() => Onyx.clear());
+
+    it('does not write when a patch leaves a stored value unchanged', async () => {
+        const key = `${ONYX_KEYS.COLLECTION.TEST_KEY}1`;
+        const value = {items: [{id: 1}]};
+        await Storage.setItem(key, value);
+        const initializedWrites = jest.mocked(mockSet).mock.calls.length;
+
+        await Storage.multiMerge([[key, {items: [{id: 1}]}]]);
+
+        expect(await Storage.getItem(key)).toBe(value);
+        expect(jest.mocked(mockSet).mock.calls).toHaveLength(initializedWrites);
+    });
 
     it('merges two sets of data consecutively', () => {
         StorageMock.setMockStore(initialData);

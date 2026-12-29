@@ -228,6 +228,16 @@ function copyMergeTarget(target: Record<string, unknown>, removedKeys?: Readonly
     return copy;
 }
 
+/** Compares the array fields after the rest of the patch has proved to be a no-op. */
+function areArrayFieldsEqual(target: Record<string, unknown>, source: Record<string, unknown>, keys: string[]): boolean {
+    for (const key of keys) {
+        if (!deepEqual(target[key], source[key])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /** Applies a patch without visiting untouched fields, reusing the target when the patch changes nothing. */
 function applyMergePatch(target: unknown, source: unknown): unknown {
     if (!isMergeableObject(source)) {
@@ -321,7 +331,7 @@ function applyObjectPatch(target: unknown, source: Record<string, unknown>): unk
     }
 
     if (replacedArrayKeys) {
-        if (!result && !removedKeys && replacedArrayKeys.every((key) => deepEqual(target[key], source[key]))) {
+        if (!result && !removedKeys && areArrayFieldsEqual(target, source, replacedArrayKeys)) {
             return target;
         }
 
@@ -383,8 +393,7 @@ function isEmptyObject<T>(obj: T | EmptyValue): obj is EmptyValue {
  * Mostly copied from https://medium.com/@lubaka.a/how-to-remove-lodash-performance-improvement-b306669ad0e1.
  */
 function isMergeableObject<TObject extends Record<string, unknown>>(value: unknown): value is TObject {
-    const isNonNullObject = value != null ? typeof value === 'object' : false;
-    return isNonNullObject && !(value instanceof RegExp) && !(value instanceof Date) && !Array.isArray(value);
+    return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof RegExp) && !(value instanceof Date);
 }
 
 /** Recognizes plain records, including values cloned in another realm by storage. */

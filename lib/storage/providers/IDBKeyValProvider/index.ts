@@ -88,7 +88,8 @@ const provider: StorageProvider<UseStore | undefined> = {
 
             return getValues.then((values) => {
                 const writtenKeys = new Set<OnyxKey>();
-                for (const [index, [key, value]] of pairs.entries()) {
+                for (let index = 0; index < pairs.length; index++) {
+                    const [key, value] = pairs[index];
                     if (value === null) {
                         store.delete(key);
                     } else {

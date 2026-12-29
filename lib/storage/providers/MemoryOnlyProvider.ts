@@ -11,7 +11,6 @@ const storeInternal: Store = {};
 
 const setInternal = (key: OnyxKey, value: OnyxValue<OnyxKey>) => {
     storeInternal[key] = value;
-    return Promise.resolve(value);
 };
 
 const isJestRunning = typeof jest !== 'undefined';
@@ -91,8 +90,12 @@ const provider: StorageProvider<Store> = {
      */
     multiMerge(pairs) {
         for (const [key, value] of pairs) {
-            const newValue = utils.applyMergePatch(provider.store[key], value);
+            const existingValue = provider.store[key];
+            const newValue = utils.applyMergePatch(existingValue, value);
 
+            if (existingValue !== undefined && Object.is(newValue, existingValue)) {
+                continue;
+            }
             set(key, newValue);
         }
 
