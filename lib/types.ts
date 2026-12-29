@@ -1,4 +1,5 @@
 import type {Merge} from 'type-fest';
+import type {IndexConfigs} from './OnyxIndexes';
 import type OnyxUtils from './OnyxUtils';
 import type {OnyxMethod} from './OnyxUtils';
 import type {FastMergeReplaceNullPatch} from './utils';
@@ -392,6 +393,13 @@ type InitOptions = {
      * without hardcoding app-specific logic inside Onyx.
      */
     snapshotMergeKeys?: string[];
+
+    /**
+     * Reverse-lookup indexes that Onyx keeps up to date. Each entry maps an index collection key to the
+     * source collection it groups and a `getGroupKey` function. The group `${indexKey}${groupKey}` holds
+     * the IDs of the source members that belong to it, as a frozen array. Indexes live in RAM only.
+     */
+    indexes?: IndexConfigs;
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

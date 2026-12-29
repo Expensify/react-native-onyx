@@ -28,6 +28,7 @@ import type {
     SetOptions,
 } from './types';
 import OnyxUtils from './OnyxUtils';
+import OnyxIndexes from './OnyxIndexes';
 import OnyxKeys from './OnyxKeys';
 import PendingWrites from './PendingWrites';
 import RamOnlySync from './RamOnlySync';
@@ -128,6 +129,7 @@ function init({
     ramOnlyKeys = [],
     ramOnlyKeysExcludedFromSync = [],
     snapshotMergeKeys = [],
+    indexes = {},
 }: InitOptions): void {
     initDevTools(enableDevTools);
 
@@ -136,7 +138,9 @@ function init({
     OnyxUtils.setSkippableCollectionMemberIDs(new Set(skippableCollectionMemberIDs));
     OnyxUtils.setSnapshotMergeKeys(new Set(snapshotMergeKeys));
 
-    OnyxKeys.setRamOnlyKeys(new Set<OnyxKey>(ramOnlyKeys));
+    OnyxIndexes.init(indexes);
+
+    OnyxKeys.setRamOnlyKeys(new Set<OnyxKey>([...ramOnlyKeys, ...OnyxIndexes.getIndexKeys()]));
 
     RamOnlySync.setKeysExcludedFromSync(new Set<OnyxKey>(ramOnlyKeysExcludedFromSync));
 
