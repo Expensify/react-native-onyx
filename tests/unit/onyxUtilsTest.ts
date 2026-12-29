@@ -452,13 +452,18 @@ describe('OnyxUtils', () => {
 
     describe('mergeChanges', () => {
         it("should return the last change if it's an array", () => {
-            const {result} = OnyxUtils.mergeChanges([...testMergeChanges, [0, 1, 2]], testObject);
+            const result = OnyxUtils.mergeChanges([...testMergeChanges, [0, 1, 2]], testObject);
 
             expect(result).toEqual([0, 1, 2]);
         });
 
+        it('reuses an existing array when the last change is deep-equal', () => {
+            const existing = [{id: 1}];
+            expect(OnyxUtils.mergeChanges([[{id: 1}]], existing)).toBe(existing);
+        });
+
         it("should return the last change if the changes aren't objects", () => {
-            const {result} = OnyxUtils.mergeChanges(['a', 0, 'b', 1], testObject);
+            const result = OnyxUtils.mergeChanges(['a', 0, 'b', 1], testObject);
 
             expect(result).toEqual(1);
         });
@@ -479,7 +484,7 @@ describe('OnyxUtils', () => {
                 },
             };
 
-            const {result} = OnyxUtils.mergeChanges([batchedChanges], testObject);
+            const result = OnyxUtils.mergeChanges([batchedChanges], testObject);
 
             expect(result).toEqual({
                 a: 'a',
@@ -498,9 +503,9 @@ describe('OnyxUtils', () => {
         });
     });
 
-    describe('mergeAndMarkChanges', () => {
+    describe('combineMergePatches', () => {
         it('should apply the replacement markers if we have properties with objects being removed and added back during the changes', () => {
-            const {result, replaceNullPatches} = OnyxUtils.mergeAndMarkChanges(testMergeChanges);
+            const {result, replaceNullPatches} = utils.combineMergePatches(testMergeChanges);
 
             expect(result).toEqual({
                 b: {

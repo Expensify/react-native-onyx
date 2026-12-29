@@ -1611,6 +1611,18 @@ describe('Onyx', () => {
         }
     });
 
+    it('should use the cached array reference to refresh stale storage on a collection cache hit', async () => {
+        const cat = `${ONYX_KEYS.COLLECTION.ANIMALS}cat`;
+        await Onyx.mergeCollection(ONYX_KEYS.COLLECTION.ANIMALS, {[cat]: [{name: 'Fluffy'}]});
+        const cachedCat = cache.get(cat);
+        await StorageMock.setItem(cat, [{name: 'Old value'}]);
+
+        await Onyx.mergeCollection(ONYX_KEYS.COLLECTION.ANIMALS, {[cat]: [{name: 'Fluffy'}]});
+
+        expect(cache.get(cat)).toBe(cachedCat);
+        expect(await StorageMock.getItem(cat)).toBe(cachedCat);
+    });
+
     it('should update Snapshot when its data changed', async () => {
         const cat = `${ONYX_KEYS.COLLECTION.ANIMALS}cat`;
         const snapshot1 = `${ONYX_KEYS.COLLECTION.SNAPSHOT}1`;
@@ -3933,10 +3945,10 @@ describe('Onyx', () => {
     describe('null-free cache', () => {
         it('should remove nested nulls when the native merge path replaces an object built in mark mode', () => {
             // Given a batch that removes an object and then sets a new one holding a nested null (native applyMerge batches like this)
-            const {result: batchedChanges} = OnyxUtils.mergeAndMarkChanges([{a: null}, {a: {b: 1, c: null}}]);
+            const {result: batchedChanges} = utils.combineMergePatches([{a: null}, {a: {b: 1, c: null}}]);
 
             // When the batched change is merged into the existing value
-            const {result: mergedValue} = OnyxUtils.mergeChanges([batchedChanges], {a: {x: 1}});
+            const mergedValue = OnyxUtils.mergeChanges([batchedChanges], {a: {x: 1}});
 
             // Then the replacing object has its nested null removed, so it can be cached
             expect(mergedValue).toStrictEqual({a: {b: 1}});

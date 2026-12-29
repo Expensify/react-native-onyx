@@ -134,15 +134,44 @@ describe('OnyxCache', () => {
     });
 
     describe('merge', () => {
+        const populateCache = () => {
+            resetCacheBeforeEachMeasure();
+            for (const [key, value] of Object.entries(mockedReportActionsMap)) cache.set(key, value);
+        };
+
         test('one call merging 10k keys', async () => {
             const changedReportActions = Object.fromEntries(
                 Object.entries(mockedReportActionsMap).map(([k, v]) => [k, createRandomReportAction(Number(v.reportActionID))] as const),
             ) as GenericCollection;
 
             await measureFunction(() => cache.merge(changedReportActions), {
-                beforeEach: async () => {
+                beforeEach: populateCache,
+            });
+        });
+
+        test('one call merging a small change across 10k keys', async () => {
+            const changes = Object.fromEntries(mockedReportActionsKeys.map((key) => [key, {pendingAction: 'update'}]));
+            await measureFunction(() => cache.merge(changes), {
+                beforeEach: populateCache,
+            });
+        });
+
+        test('one call merging deep-equal values across 10k keys', async () => {
+            const changes = structuredClone(mockedReportActionsMap);
+            await measureFunction(() => cache.merge(changes), {
+                beforeEach: populateCache,
+            });
+        });
+
+        test('one call updating and removing fields on a 20k-field value', async () => {
+            const key = mockedReportActionsKeys[0];
+            const value = Object.fromEntries(Array.from({length: 20000}, (_, index) => [`field_${index}`, index]));
+            const changes = {[key]: {field_1: 2, field_0: null}};
+
+            await measureFunction(() => cache.merge(changes), {
+                beforeEach: () => {
                     resetCacheBeforeEachMeasure();
-                    for (const [k, v] of Object.entries(mockedReportActionsMap)) cache.set(k, v);
+                    cache.set(key, value);
                 },
             });
         });

@@ -466,3 +466,5 @@ you to edit the Onyx source directly in the Onyx repo, and have those changes ho
 Now you can make changes directly to the `react-native-onyx` source code and your React Native project should-hot reload with those changes in realtime.
 
 _Note:_ If you want to unlink `react-native-onyx`, simply run `npm install` from your React Native project directory again. That will reinstall `react-native-onyx` from npm.
+
+To regenerate the API docs, install [Bun](https://bun.sh/docs/installation) and run `npm run build:docs`.

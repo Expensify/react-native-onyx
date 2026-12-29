@@ -141,13 +141,6 @@ to an array of key-value pairs in the above format, and collects the keys of nul
 <dt><a href="#mergeChanges">mergeChanges(changes, existingValue)</a></dt>
 <dd><p>Merges an array of changes with an existing value or creates a single change.</p>
 </dd>
-<dt><a href="#mergeAndMarkChanges">mergeAndMarkChanges(changes, existingValue)</a></dt>
-<dd><p>Merges an array of changes with an existing value or creates a single change.
-It will also mark deep nested objects that need to be entirely replaced during the merge.</p>
-</dd>
-<dt><a href="#mergeInternal">mergeInternal(changes, existingValue)</a></dt>
-<dd><p>Merges an array of changes with an existing value or creates a single change.</p>
-</dd>
 <dt><a href="#initializeWithDefaultKeyStates">initializeWithDefaultKeyStates()</a></dt>
 <dd><p>Merge user provided default key value pairs.</p>
 </dd>
@@ -424,31 +417,6 @@ to an array of key-value pairs in the above format, and collects the keys of nul
 <a name="mergeChanges"></a>
 
 ## mergeChanges(changes, existingValue)
-Merges an array of changes with an existing value or creates a single change.
-
-**Kind**: global function  
-
-| Param | Description |
-| --- | --- |
-| changes | Array of changes that should be merged |
-| existingValue | The existing value that should be merged with the changes |
-
-<a name="mergeAndMarkChanges"></a>
-
-## mergeAndMarkChanges(changes, existingValue)
-Merges an array of changes with an existing value or creates a single change.
-It will also mark deep nested objects that need to be entirely replaced during the merge.
-
-**Kind**: global function  
-
-| Param | Description |
-| --- | --- |
-| changes | Array of changes that should be merged |
-| existingValue | The existing value that should be merged with the changes |
-
-<a name="mergeInternal"></a>
-
-## mergeInternal(changes, existingValue)
 Merges an array of changes with an existing value or creates a single change.
 
 **Kind**: global function  

@@ -57,6 +57,17 @@ describe('Onyx', () => {
     });
 
     describe('merge', () => {
+        test('10k calls with a small change to each cached value', async () => {
+            const keys = Object.keys(mockedReportActionsMap);
+            const change = {pendingAction: 'update'};
+            await measureAsyncFunction(() => Promise.all(keys.map((key) => Onyx.merge(key, change))), {
+                beforeEach: async () => {
+                    await Onyx.multiSet(mockedReportActionsMap);
+                },
+                afterEach: clearOnyxAfterEachMeasure,
+            });
+        });
+
         test('10k calls with heavy objects', async () => {
             const changedReportActions = Object.fromEntries(Object.entries(mockedReportActionsMap).map(([k, v]) => [k, createRandomReportAction(Number(v.reportActionID))] as const));
             await measureAsyncFunction(

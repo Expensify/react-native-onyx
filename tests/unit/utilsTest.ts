@@ -799,3 +799,137 @@ describe('removeNestedNullValues with a null-free reference', () => {
         }
     });
 });
+
+describe('applyMergePatch', () => {
+    const CACHE_OPTIONS = {shouldRemoveNestedNulls: true, objectRemovalMode: 'replace', shouldKeepEqualArrays: true} as const;
+    const MARK = utils.ONYX_INTERNALS__REPLACE_OBJECT_MARK;
+
+    function isRecord(value: Value): value is Record<string, Value> {
+        return value !== null && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    function getProperty(value: Value, key: string): Value {
+        return isRecord(value) ? value[key] : undefined;
+    }
+
+    /** Fails the merge if it writes to either input. */
+    function deepFreeze(value: Value): void {
+        if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+            Object.freeze(value);
+            for (const property of Object.values(value)) {
+                deepFreeze(property);
+            }
+        }
+    }
+
+    /** Records each object's key order and whether its reference came from the source or target. */
+    function describeReferences(result: Value, target: Value, source: Value, path = ''): string[] {
+        if (!result || typeof result !== 'object') {
+            return [];
+        }
+        const line = `${path}|${Object.keys(result).join(',')}|${result === target}|${result === source}`;
+        if (Array.isArray(result)) {
+            return [line];
+        }
+        return [line, ...Object.keys(result).flatMap((key) => describeReferences(getProperty(result, key), getProperty(target, key), getProperty(source, key), `${path}.${key}`))];
+    }
+
+    it('returns the same content, key order and references as the regular merge', () => {
+        const random = createRandom(7);
+        for (let i = 0; i < 20000; i++) {
+            const target = utils.removeNestedNullValues(randomObject(random, 3));
+            const source = random() < 0.2 ? structuredClone(target) : deriveValue(random, target, 3);
+            const markedKey = Object.keys(source).find((key) => source[key] !== target[key] && isRecord(source[key]));
+            const markedValue = markedKey ? source[markedKey] : undefined;
+            if (markedKey && isRecord(markedValue) && random() < 0.2) {
+                source[markedKey] = {...markedValue, [MARK]: true};
+            }
+            if (random() < 0.2) {
+                source.undefinedKey = undefined;
+            }
+            deepFreeze(target);
+            deepFreeze(source);
+
+            const expected = utils.fastMerge(target, source, CACHE_OPTIONS).result;
+            const actual = utils.applyMergePatch(target, source);
+
+            expect(actual).toStrictEqual(expected);
+            expect(describeReferences(actual, target, source)).toStrictEqual(describeReferences(expected, target, source));
+        }
+    });
+
+    it('returns the target when the source changes nothing', () => {
+        const target = {a: 1, b: {c: [1, {d: 2}]}};
+        expect(utils.applyMergePatch(target, {a: 1, b: {c: [1, {d: 2}]}, missing: null, ignored: undefined})).toBe(target);
+    });
+
+    it('leaves untouched nullish fields alone and honors explicit removals', () => {
+        const target = {count: 1, old: null, missing: undefined};
+        expect(utils.applyMergePatch(target, {count: 1})).toBe(target);
+        expect(utils.applyMergePatch(target, {count: 2})).toStrictEqual({count: 2, old: null, missing: undefined});
+        expect(utils.applyMergePatch(target, {old: null})).toStrictEqual({count: 1, missing: undefined});
+    });
+
+    it('takes the source array without comparing it when a sibling changes or is removed', () => {
+        const target = {a: [1], b: 1};
+        const changed = {a: [1], b: 2};
+        const removed = {a: [1], b: null};
+        expect(getProperty(utils.applyMergePatch(target, changed), 'a')).toBe(changed.a);
+        expect(getProperty(utils.applyMergePatch(target, removed), 'a')).toBe(removed.a);
+    });
+
+    it('replaces a marked object and drops the mark and nested nulls', () => {
+        const result = utils.applyMergePatch({a: {old: 1}, b: 1}, {a: {[MARK]: true, x: 1, y: {z: null}}});
+        expect(result).toStrictEqual({a: {x: 1, y: {}}, b: 1});
+    });
+
+    it('replaces a marked object even when the source shares its parent reference', () => {
+        const target = {a: {x: {[MARK]: true, y: 1}}};
+        const result = utils.applyMergePatch(target, {a: target.a});
+        expect(result).toStrictEqual({a: {x: {y: 1}}});
+        expect(getProperty(result, 'a')).not.toBe(target.a);
+    });
+
+    it('uses the source sign for zero only when another field changes', () => {
+        const target = {a: -0, b: 1};
+        expect(utils.applyMergePatch(target, {a: 0, b: 1})).toBe(target);
+        expect(getProperty(utils.applyMergePatch(target, {a: 0, b: 2}), 'a')).toBe(0);
+    });
+
+    it('keeps a trailing signed-zero update when updating and removing other fields', () => {
+        const target = {update: 1, remove: 3, zero: -0};
+        const source = {update: 2, remove: null, zero: 0};
+
+        expect(utils.applyMergePatch(target, source)).toStrictEqual({update: 2, zero: 0});
+    });
+
+    it('copies only enumerable string keys when the target changes', () => {
+        const symbol = Symbol('other');
+        const target = {a: 1, [symbol]: 2};
+        expect(utils.applyMergePatch(target, {a: 1})).toBe(target);
+        expect(utils.applyMergePatch(target, {a: 2})).toStrictEqual({a: 2});
+    });
+
+    it('reads a newly added field only once when looking ahead for removals', () => {
+        const target = {existing: 1, remove: 3};
+        let reads = 0;
+        const source = {
+            existing: 2,
+            get added() {
+                reads++;
+                return reads;
+            },
+            remove: null,
+        };
+
+        expect(utils.applyMergePatch(target, source)).toStrictEqual({existing: 2, added: 1});
+        expect(reads).toBe(1);
+    });
+
+    it('does not put the source object itself in the result', () => {
+        const source = {a: {b: 1}};
+        const result = utils.applyMergePatch({}, source);
+        expect(getProperty(result, 'a')).toStrictEqual(source.a);
+        expect(getProperty(result, 'a')).not.toBe(source.a);
+    });
+});

@@ -11,7 +11,6 @@ const storeInternal: Store = {};
 
 const setInternal = (key: OnyxKey, value: OnyxValue<OnyxKey>) => {
     storeInternal[key] = value;
-    return Promise.resolve(value);
 };
 
 const isJestRunning = typeof jest !== 'undefined';
@@ -87,18 +86,16 @@ const provider: StorageProvider<Store> = {
     },
 
     /**
-     * Multiple merging of existing and new values in a batch
-     * This function also removes all nested null values from an object.
+     * Applies patches to existing values in a batch. Incoming null fields remove keys.
      */
     multiMerge(pairs) {
         for (const [key, value] of pairs) {
-            const existingValue = provider.store[key] as Record<string, unknown>;
+            const existingValue = provider.store[key];
+            const newValue = utils.applyMergePatch(existingValue, value);
 
-            const newValue = utils.fastMerge(existingValue, value as Record<string, unknown>, {
-                shouldRemoveNestedNulls: true,
-                objectRemovalMode: 'replace',
-            }).result;
-
+            if (existingValue !== undefined && Object.is(newValue, existingValue)) {
+                continue;
+            }
             set(key, newValue);
         }
 

@@ -10,7 +10,7 @@ const applyMerge: ApplyMerge = <TKey extends OnyxKey, TValue extends OnyxInput<T
     existingValue: TValue,
     validChanges: TChange[],
 ) => {
-    const {result: mergedValue} = OnyxUtils.mergeChanges(validChanges, existingValue);
+    const mergedValue = OnyxUtils.mergeChanges(validChanges, existingValue);
 
     // In cache, we don't want to remove the key if it's null to improve performance and speed up the next merge.
     const hasChanged = cache.hasValueChanged(key, mergedValue);
