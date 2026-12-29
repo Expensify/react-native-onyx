@@ -68,6 +68,24 @@ describe('useOnyxState', () => {
             expect(result.current).toEqual('updated');
         });
 
+        it('should run the selector once for separate updates that arrive together', async () => {
+            await Onyx.set(ONYXKEYS.TEST_KEY, 'stored');
+            const selector = jest.fn((state: OnyxStateView) => Object.keys(state[COLLECTION] ?? {}).length);
+            const {result} = renderHook(() => useOnyxState(selector));
+            await act(async () => waitForPromisesToResolve());
+            selector.mockClear();
+
+            await act(async () => {
+                for (let i = 0; i < 20; i++) {
+                    Onyx.update([{onyxMethod: 'merge', key: `${COLLECTION}${i}`, value: {id: i}}]);
+                }
+                await waitForPromisesToResolve();
+            });
+
+            expect(result.current).toBe(20);
+            expect(selector.mock.calls.length).toBeLessThan(5);
+        });
+
         it('should NOT re-render when a non-dependency key changes', async () => {
             let renderCount = 0;
             const {result} = renderHook(() => {
