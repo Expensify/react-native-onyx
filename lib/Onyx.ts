@@ -544,9 +544,15 @@ function clear(keysToPreserve: OnyxKey[] = []): Promise<void> {
                     }
 
                     // Exclude RAM-only keys to prevent them from being saved to storage
-                    const defaultKeyValuePairs = Object.keys(defaultKeyStates)
-                        .filter((key) => !keysToPreserve.some((preserveKey) => OnyxKeys.isKeyMatch(preserveKey, key)) && !OnyxKeys.isRamOnlyKey(key))
-                        .map((key): [OnyxKey, OnyxValue<OnyxKey>] => [key, defaultKeyStates[key] === undefined ? undefined : OnyxUtils.getNullFreeDefaultKeyState(key)]);
+                    const defaultKeyValuePairs = Object.entries(
+                        Object.keys(defaultKeyStates)
+                            .filter((key) => !keysToPreserve.some((preserveKey) => OnyxKeys.isKeyMatch(preserveKey, key)) && !OnyxKeys.isRamOnlyKey(key))
+                            .reduce((obj: KeyValueMapping, key) => {
+                                // eslint-disable-next-line no-param-reassign
+                                obj[key] = defaultKeyStates[key];
+                                return obj;
+                            }, {}),
+                    );
 
                     // Remove only the items that we want cleared from storage, and reset others to default
                     for (const key of keysToBeClearedFromStorage) cache.drop(key);
