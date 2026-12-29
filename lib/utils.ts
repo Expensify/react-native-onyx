@@ -220,15 +220,18 @@ function mergeObject<TObject extends Record<string, unknown>>(
     return targetObject as TObject;
 }
 
-/** Copies the same enumerable string keys as mergeObject. */
-function copyMergeTarget(target: Record<string, unknown>): Record<string, unknown> {
-    if (Object.getOwnPropertySymbols(target).length === 0) {
+/** Copies the same enumerable string keys as mergeObject, omitting removals. */
+function copyMergeTarget(target: Record<string, unknown>, removedKeys?: ReadonlySet<string>): Record<string, unknown> {
+    if (!removedKeys && Object.getOwnPropertySymbols(target).length === 0) {
         return {...target};
     }
 
+    // Skipping keys while copying preserves fast property access without deleting from the copy.
     const copy: Record<string, unknown> = {};
     for (const key of Object.keys(target)) {
-        copy[key] = target[key];
+        if (!removedKeys?.has(key)) {
+            copy[key] = target[key];
+        }
     }
     return copy;
 }
@@ -241,19 +244,23 @@ function mergeIntoNullishFreeTarget(
     metadata: FastMergeMetadata,
     basePath: string[],
 ): Record<string, unknown> {
+    const sourceKeys = Object.keys(source);
     let result: Record<string, unknown> | undefined;
+    let remainingValues: unknown[] | undefined;
+    let remainingStart = 0;
     let removedKeys: Set<string> | undefined;
     // Deep-compare arrays only if there were no other changes at this level.
     let replacedArrayKeys: string[] | undefined;
 
-    for (const key of Object.keys(source)) {
-        const sourceProperty = source[key];
+    for (let index = 0; index < sourceKeys.length; index++) {
+        const key = sourceKeys[index];
+        const sourceProperty = remainingValues ? remainingValues[index - remainingStart] : source[key];
 
         if (sourceProperty === undefined) {
             continue;
         }
         if (sourceProperty === null) {
-            if (Object.hasOwn(target, key)) {
+            if (!result && Object.hasOwn(target, key)) {
                 removedKeys ??= new Set();
                 removedKeys.add(key);
             }
@@ -278,7 +285,10 @@ function mergeIntoNullishFreeTarget(
             // The regular merge treats signed zeros as equal when deciding whether to reuse
             // the target, but uses the source's sign if a sibling changes.
             if (sourceProperty === 0 && !Object.is(sourceProperty, targetProperty)) {
-                return mergeObject(target, source, options, metadata, basePath);
+                if (!result) {
+                    return mergeObject(target, source, options, metadata, basePath);
+                }
+                result[key] = sourceProperty;
             }
             continue;
         } else if (options.shouldKeepEqualArrays && !result && !removedKeys && Array.isArray(targetProperty) && Array.isArray(sourceProperty)) {
@@ -287,7 +297,23 @@ function mergeIntoNullishFreeTarget(
             continue;
         }
 
-        result ??= copyMergeTarget(target);
+        if (!result) {
+            // Find removals before the one target copy, and keep the values for the rest of the merge.
+            remainingStart = index + 1;
+            if (remainingStart < sourceKeys.length) {
+                remainingValues = [];
+                for (let nextIndex = remainingStart; nextIndex < sourceKeys.length; nextIndex++) {
+                    const nextKey = sourceKeys[nextIndex];
+                    const value = source[nextKey];
+                    remainingValues.push(value);
+                    if (value === null && Object.hasOwn(target, nextKey)) {
+                        removedKeys ??= new Set();
+                        removedKeys.add(nextKey);
+                    }
+                }
+            }
+            result = copyMergeTarget(target, removedKeys);
+        }
         result[key] = mergedProperty;
     }
 
@@ -296,25 +322,13 @@ function mergeIntoNullishFreeTarget(
             return target;
         }
 
-        result ??= copyMergeTarget(target);
+        result ??= copyMergeTarget(target, removedKeys);
         for (const key of replacedArrayKeys) {
             result[key] = source[key];
         }
     }
 
-    if (!removedKeys) {
-        return result ?? target;
-    }
-
-    // Rebuild to preserve fast property access; deleting keys can make engines use a slower property table.
-    const merged = result ?? target;
-    const resultWithoutRemovedKeys: Record<string, unknown> = {};
-    for (const key of Object.keys(merged)) {
-        if (!removedKeys.has(key)) {
-            resultWithoutRemovedKeys[key] = merged[key];
-        }
-    }
-    return resultWithoutRemovedKeys;
+    return result ?? (removedKeys ? copyMergeTarget(target, removedKeys) : target);
 }
 
 /** Checks whether the given object is an object and not null/undefined. */

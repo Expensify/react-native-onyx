@@ -889,11 +889,34 @@ describe('fastMerge with a nullish-free target', () => {
         expect(utils.fastMerge(target, {a: 0, b: 2}, NULLISH_FREE).result.a).toBe(0);
     });
 
+    it('keeps a trailing signed-zero update when updating and removing other fields', () => {
+        const target = {update: 1, remove: 3, zero: -0};
+        const source = {update: 2, remove: null, zero: 0};
+
+        expect(utils.fastMerge<GenericDeepRecord>(target, source, NULLISH_FREE).result).toStrictEqual({update: 2, zero: 0});
+    });
+
     it('copies only enumerable string keys when the target changes', () => {
         const symbol = Symbol('other');
         const target = {a: 1, [symbol]: 2};
         expect(utils.fastMerge<GenericDeepRecord>(target, {a: 1}, NULLISH_FREE).result).toBe(target);
         expect(utils.fastMerge<GenericDeepRecord>(target, {a: 2}, NULLISH_FREE).result).toStrictEqual({a: 2});
+    });
+
+    it('reads a newly added field only once when looking ahead for removals', () => {
+        const target = {existing: 1, remove: 3};
+        let reads = 0;
+        const source = {
+            existing: 2,
+            get added() {
+                reads++;
+                return reads;
+            },
+            remove: null,
+        };
+
+        expect(utils.fastMerge<GenericDeepRecord>(target, source, NULLISH_FREE).result).toStrictEqual({existing: 2, added: 1});
+        expect(reads).toBe(1);
     });
 
     it('does not put the source object itself in the result', () => {

@@ -162,6 +162,19 @@ describe('OnyxCache', () => {
                 beforeEach: populateCache,
             });
         });
+
+        test('one call updating and removing fields on a 20k-field value', async () => {
+            const key = mockedReportActionsKeys[0];
+            const value = Object.fromEntries(Array.from({length: 20000}, (_, index) => [`field_${index}`, index]));
+            const changes = {[key]: {field_1: 2, field_0: null}};
+
+            await measureFunction(() => cache.merge(changes), {
+                beforeEach: () => {
+                    resetCacheBeforeEachMeasure();
+                    cache.set(key, value);
+                },
+            });
+        });
     });
 
     describe('hasPendingTask', () => {
