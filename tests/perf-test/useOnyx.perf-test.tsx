@@ -461,5 +461,74 @@ describe('useOnyx', () => {
                 afterEach: clearOnyxAfterEachMeasure,
             });
         });
+
+        /**
+         * Expected renders: 1.
+         *
+         * Setting deep-equal members (arrays included) keeps the cached references, so a subscriber without a selector doesn't re-render.
+         */
+        test('setting deep-equal members with setCollection does not re-render', async () => {
+            const key = ONYXKEYS.COLLECTION.TEST_KEY;
+            await measureRenders(<UseOnyxWrapper onyxKey={key} />, {
+                beforeEach: async () => {
+                    await Onyx.setCollection(key, createObjectArrayCollection(key, 3));
+                },
+                scenario: async () => {
+                    await screen.findByText(dataMatcher(key, createObjectArrayCollection(key, 3)));
+
+                    await act(async () => {
+                        await Onyx.setCollection(key, createObjectArrayCollection(key, 3));
+                    });
+
+                    await screen.findByText(dataMatcher(key, createObjectArrayCollection(key, 3)));
+                },
+                afterEach: clearOnyxAfterEachMeasure,
+            });
+        });
+
+        /**
+         * Expected renders: 2 (the initial render and one commit for the update).
+         *
+         * Large list of members, each subscribing to its own collection member key, with the whole collection set
+         * again (like a full reconnect response) and a single member really changed. Deep-equal members keep their
+         * cached references, so only that member's item re-renders inside the commit, which shows in the render duration.
+         */
+        test('large list of members, setCollection with a single member changed', async () => {
+            const SCALE = 100;
+            const createScaledCollection = (changedIndex?: number) =>
+                Object.fromEntries(Array.from({length: SCALE}, (_, index) => [`${ONYXKEYS.COLLECTION.TEST_KEY}${index}`, {name: index === changedIndex ? 'changed' : `n${index}`}]));
+
+            function ScaledItem({index}: {index: number}) {
+                const [data] = useOnyx(`${ONYXKEYS.COLLECTION.TEST_KEY}${index}`);
+                return <Text>{`item_${index}_${JSON.stringify(data)}`}</Text>;
+            }
+
+            function ScaledList() {
+                return (
+                    <View>
+                        {Array.from({length: SCALE}, (_, index) => (
+                            <ScaledItem
+                                key={index}
+                                index={index}
+                            />
+                        ))}
+                    </View>
+                );
+            }
+
+            await measureRenders(<ScaledList />, {
+                beforeEach: async () => {
+                    await Onyx.setCollection(ONYXKEYS.COLLECTION.TEST_KEY, createScaledCollection());
+                },
+                scenario: async () => {
+                    await screen.findByText(`item_0_${JSON.stringify({name: 'n0'})}`);
+
+                    Onyx.setCollection(ONYXKEYS.COLLECTION.TEST_KEY, createScaledCollection(1));
+
+                    await screen.findByText(`item_1_${JSON.stringify({name: 'changed'})}`);
+                },
+                afterEach: clearOnyxAfterEachMeasure,
+            });
+        });
     });
 });
