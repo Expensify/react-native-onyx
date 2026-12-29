@@ -452,6 +452,122 @@ describe('OnyxSubscriptionManager', () => {
         });
     });
 
+    describe('batch', () => {
+        it('should hold notifications until the batch returns, then signal each subscriber once', () => {
+            // Given a subscriber to a single key
+            const callback = jest.fn();
+            onyxSubscriptionManager.subscribe(ONYXKEYS.TEST_KEY, callback);
+
+            // When the key is written and notified twice inside a batch
+            onyxSubscriptionManager.batch(() => {
+                cache.set(ONYXKEYS.TEST_KEY, 'first');
+                onyxSubscriptionManager.notifyKey(ONYXKEYS.TEST_KEY);
+                cache.set(ONYXKEYS.TEST_KEY, 'second');
+                onyxSubscriptionManager.notifyKey(ONYXKEYS.TEST_KEY);
+
+                // Then nothing is delivered while the batch runs
+                expect(callback).not.toHaveBeenCalled();
+            });
+
+            // Then the subscriber fires once
+            expect(callback).toHaveBeenCalledTimes(1);
+        });
+
+        it('should notify a collection subscriber once for member writes made through notifyKey and notifyCollection', () => {
+            // Given subscribers to a collection and to one of its members
+            const collectionCallback = jest.fn();
+            const member1Callback = jest.fn();
+            onyxSubscriptionManager.subscribe(COLLECTION, collectionCallback);
+            onyxSubscriptionManager.subscribe(MEMBER_1, member1Callback);
+
+            // When one member is notified on its own and another through a collection notification in the same batch
+            onyxSubscriptionManager.batch(() => {
+                cache.set(MEMBER_1, {id: 1});
+                onyxSubscriptionManager.notifyKey(MEMBER_1);
+                cache.set(MEMBER_2, {id: 2});
+                onyxSubscriptionManager.notifyCollection(COLLECTION, {[MEMBER_2]: {id: 2}});
+            });
+
+            // Then the collection subscriber and the member subscriber each fire once
+            expect(collectionCallback).toHaveBeenCalledTimes(1);
+            expect(member1Callback).toHaveBeenCalledTimes(1);
+        });
+
+        it('should skip a member subscriber whose value ends the batch equal to its value before the batch', () => {
+            // Given a member with a value and a subscriber to it
+            const unchanged = {id: 1};
+            cache.set(MEMBER_1, unchanged);
+            const member1Callback = jest.fn();
+            onyxSubscriptionManager.subscribe(MEMBER_1, member1Callback);
+
+            // When a collection notification in a batch reports the member with its pre-batch value as previous,
+            // and the batch leaves that same value in the cache
+            onyxSubscriptionManager.batch(() => {
+                onyxSubscriptionManager.notifyCollection(COLLECTION, {[MEMBER_1]: unchanged}, {[MEMBER_1]: unchanged});
+            });
+
+            // Then the member subscriber is not notified
+            expect(member1Callback).not.toHaveBeenCalled();
+        });
+
+        it('should signal a subscriber to several written keys once per batch', () => {
+            // Given one subscriber to a single key, a collection and one of its members
+            const callback = jest.fn();
+            onyxSubscriptionManager.subscribe([ONYXKEYS.TEST_KEY, COLLECTION, MEMBER_1], callback);
+
+            // When a batch writes the single key, the member and another member of the collection
+            onyxSubscriptionManager.batch(() => {
+                cache.set(ONYXKEYS.TEST_KEY, 'written');
+                onyxSubscriptionManager.notifyKey(ONYXKEYS.TEST_KEY);
+                cache.set(MEMBER_1, {id: 1});
+                onyxSubscriptionManager.notifyKey(MEMBER_1);
+                cache.set(MEMBER_2, {id: 2});
+                onyxSubscriptionManager.notifyCollection(COLLECTION, {[MEMBER_2]: {id: 2}});
+            });
+
+            // Then the subscriber re-reads its snapshot once, not once per written key
+            expect(callback).toHaveBeenCalledTimes(1);
+        });
+
+        it('should deliver only when the outermost batch returns', () => {
+            // Given a subscriber to a single key
+            const callback = jest.fn();
+            onyxSubscriptionManager.subscribe(ONYXKEYS.TEST_KEY, callback);
+
+            // When the key is notified inside a batch nested in another batch
+            onyxSubscriptionManager.batch(() => {
+                onyxSubscriptionManager.batch(() => {
+                    cache.set(ONYXKEYS.TEST_KEY, 'nested');
+                    onyxSubscriptionManager.notifyKey(ONYXKEYS.TEST_KEY);
+                });
+
+                // Then the inner batch returning does not deliver it yet
+                expect(callback).not.toHaveBeenCalled();
+            });
+
+            // Then it is delivered once the outer batch returns
+            expect(callback).toHaveBeenCalledTimes(1);
+        });
+
+        it('should still deliver held notifications when the batch throws', () => {
+            // Given a subscriber to a single key
+            const callback = jest.fn();
+            onyxSubscriptionManager.subscribe(ONYXKEYS.TEST_KEY, callback);
+
+            // When a batch notifies the key and then throws
+            expect(() =>
+                onyxSubscriptionManager.batch(() => {
+                    cache.set(ONYXKEYS.TEST_KEY, 'written');
+                    onyxSubscriptionManager.notifyKey(ONYXKEYS.TEST_KEY);
+                    throw new Error('failed');
+                }),
+            ).toThrow('failed');
+
+            // Then the write that reached the cache is still delivered
+            expect(callback).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe('clearAll', () => {
         it('should wipe key and collection subscriptions', () => {
             const keyCallback = jest.fn();
