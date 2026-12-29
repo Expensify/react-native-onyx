@@ -46,6 +46,12 @@ type FastMergeResult<TValue> = {
 };
 
 const ONYX_INTERNALS__REPLACE_OBJECT_MARK = 'ONYX_INTERNALS__REPLACE_OBJECT_MARK';
+const OBJECT_CONSTRUCTOR_SOURCE = Function.prototype.toString.call(Object);
+const APPLY_PATCH_FALLBACK_OPTIONS: FastMergeOptions = {
+    shouldRemoveNestedNulls: true,
+    objectRemovalMode: 'replace',
+    shouldKeepEqualArrays: true,
+};
 
 /**
  * Merges two objects and removes null values if "shouldRemoveNestedNulls" is set to true
@@ -69,13 +75,17 @@ function fastMerge<TValue>(target: TValue, source: TValue, options?: FastMergeOp
         return {result, replaceNullPatches: metadata.replaceNullPatches};
     }
 
-    const optionsWithDefaults: FastMergeOptions = {
-        shouldRemoveNestedNulls: options?.shouldRemoveNestedNulls ?? false,
-        objectRemovalMode: options?.objectRemovalMode ?? 'none',
-        shouldKeepEqualArrays: options?.shouldKeepEqualArrays ?? false,
-    };
-
-    const mergedValue = mergeObject(target, source as Record<string, unknown>, optionsWithDefaults, metadata, basePath) as TValue;
+    const mergedValue = mergeObject(
+        target,
+        source,
+        {
+            shouldRemoveNestedNulls: options?.shouldRemoveNestedNulls ?? false,
+            objectRemovalMode: options?.objectRemovalMode ?? 'none',
+            shouldKeepEqualArrays: options?.shouldKeepEqualArrays ?? false,
+        },
+        metadata,
+        basePath,
+    );
 
     return {result: mergedValue, replaceNullPatches: metadata.replaceNullPatches};
 }
@@ -158,10 +168,7 @@ function mergeObject<TObject extends Record<string, unknown>>(
             continue;
         }
 
-        // If "shouldMarkRemovedObjects" is enabled and the previous merge change (targetProperty) is null,
-        // it means we want to fully replace this object when merging the batched changes with the Onyx value.
-        // To achieve this, we first mark these nested objects with an internal flag.
-        // When calling fastMerge again with "mark" removal mode, the marked objects will be removed.
+        // If a batch recreates a deleted object, keep the replacement instruction for patch application.
         if (options.objectRemovalMode === 'mark' && targetProperty === null) {
             hasChanged = true;
             targetProperty = {[ONYX_INTERNALS__REPLACE_OBJECT_MARK]: true};
@@ -205,6 +212,165 @@ function mergeObject<TObject extends Record<string, unknown>>(
     return targetObject as TObject;
 }
 
+/** Copies the same enumerable string keys as mergeObject, omitting removals. */
+function copyMergeTarget(target: Record<string, unknown>, removedKeys?: ReadonlySet<string>): Record<string, unknown> {
+    if (!removedKeys && Object.getOwnPropertySymbols(target).length === 0) {
+        return {...target};
+    }
+
+    // Skipping keys while copying preserves fast property access without deleting from the copy.
+    const copy: Record<string, unknown> = {};
+    for (const key of Object.keys(target)) {
+        if (!removedKeys?.has(key)) {
+            copy[key] = target[key];
+        }
+    }
+    return copy;
+}
+
+/** Compares the array fields after the rest of the patch has proved to be a no-op. */
+function areArrayFieldsEqual(target: Record<string, unknown>, source: Record<string, unknown>, keys: string[]): boolean {
+    for (const key of keys) {
+        if (!deepEqual(target[key], source[key])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Applies a patch without visiting untouched fields, reusing the target when the patch changes nothing. */
+function applyMergePatch(target: unknown, source: unknown): unknown {
+    if (!isMergeableObject(source)) {
+        return areDeepEqualArrays(target, source) ? target : source;
+    }
+
+    return applyObjectPatch(target, source);
+}
+
+/** Patches a plain object, copying it only on a change. */
+function applyObjectPatch(target: unknown, source: Record<string, unknown>): unknown {
+    if (!isPlainObject(target)) {
+        return fastMerge(target, source, APPLY_PATCH_FALLBACK_OPTIONS).result;
+    }
+
+    const sourceKeys = Object.keys(source);
+    let result: Record<string, unknown> | undefined;
+    let remainingValues: unknown[] | undefined;
+    let remainingStart = 0;
+    let removedKeys: Set<string> | undefined;
+    // A different sign of zero only affects the output if another change creates a copy.
+    let signedZeroUpdates: Array<[string, number]> | undefined;
+    // Deep-compare arrays only if there were no other changes at this level.
+    let replacedArrayKeys: string[] | undefined;
+
+    for (let index = 0; index < sourceKeys.length; index++) {
+        const key = sourceKeys[index];
+        const sourceProperty = remainingValues ? remainingValues[index - remainingStart] : source[key];
+
+        if (sourceProperty === undefined) {
+            continue;
+        }
+        if (sourceProperty === null) {
+            if (!result && Object.hasOwn(target, key)) {
+                removedKeys ??= new Set();
+                removedKeys.add(key);
+            }
+            continue;
+        }
+
+        const targetProperty = target[key];
+        let mergedProperty: unknown = sourceProperty;
+        if (isMergeableObject(sourceProperty)) {
+            if (sourceProperty[ONYX_INTERNALS__REPLACE_OBJECT_MARK]) {
+                const sourcePropertyWithoutMark = {...sourceProperty};
+                delete sourcePropertyWithoutMark[ONYX_INTERNALS__REPLACE_OBJECT_MARK];
+                // A marked replacement can still hold nulls.
+                mergedProperty = removeNestedNullValues(sourcePropertyWithoutMark);
+            } else {
+                mergedProperty = applyObjectPatch(targetProperty, sourceProperty);
+                if (mergedProperty === targetProperty) {
+                    continue;
+                }
+            }
+        } else if (sourceProperty === targetProperty) {
+            // The regular merge treats signed zeros as equal when deciding whether to reuse
+            // the target, but uses the source's sign if a sibling changes.
+            if (sourceProperty === 0 && !Object.is(sourceProperty, targetProperty)) {
+                if (!result) {
+                    signedZeroUpdates ??= [];
+                    signedZeroUpdates.push([key, sourceProperty]);
+                } else {
+                    result[key] = sourceProperty;
+                }
+            }
+            continue;
+        } else if (!result && !removedKeys && Array.isArray(targetProperty) && Array.isArray(sourceProperty)) {
+            replacedArrayKeys ??= [];
+            replacedArrayKeys.push(key);
+            continue;
+        }
+
+        if (!result) {
+            // Find removals before the one target copy, and keep the values for the rest of the merge.
+            remainingStart = index + 1;
+            if (remainingStart < sourceKeys.length) {
+                remainingValues = [];
+                for (let nextIndex = remainingStart; nextIndex < sourceKeys.length; nextIndex++) {
+                    const nextKey = sourceKeys[nextIndex];
+                    const value = source[nextKey];
+                    remainingValues.push(value);
+                    if (value === null && Object.hasOwn(target, nextKey)) {
+                        removedKeys ??= new Set();
+                        removedKeys.add(nextKey);
+                    }
+                }
+            }
+            result = copyMergeTarget(target, removedKeys);
+        }
+        result[key] = mergedProperty;
+    }
+
+    if (replacedArrayKeys) {
+        if (!result && !removedKeys && areArrayFieldsEqual(target, source, replacedArrayKeys)) {
+            return target;
+        }
+
+        result ??= copyMergeTarget(target, removedKeys);
+        for (const key of replacedArrayKeys) {
+            result[key] = source[key];
+        }
+    }
+
+    if (!result && !removedKeys) {
+        return target;
+    }
+
+    result ??= copyMergeTarget(target, removedKeys);
+    if (signedZeroUpdates) {
+        for (const [key, value] of signedZeroUpdates) {
+            result[key] = value;
+        }
+    }
+    return result;
+}
+
+/** Batches patches while preserving null deletions and marking objects recreated after a deletion. */
+function combineMergePatches<TChange>(changes: TChange[]): FastMergeResult<TChange>;
+function combineMergePatches(changes: unknown[]): FastMergeResult<unknown> {
+    const lastChange = changes.at(-1);
+    const metadata: FastMergeMetadata = {replaceNullPatches: []};
+    if (Array.isArray(lastChange) || !changes.some((change) => change && typeof change === 'object')) {
+        return {result: lastChange, replaceNullPatches: metadata.replaceNullPatches};
+    }
+
+    const options: FastMergeOptions = {objectRemovalMode: 'mark'};
+    let result: unknown = {};
+    for (const change of changes) {
+        result = fastMerge(result, change, options, metadata).result;
+    }
+    return {result, replaceNullPatches: metadata.replaceNullPatches};
+}
+
 /** Checks whether the given object is an object and not null/undefined. */
 function isEmptyObject<T>(obj: T | EmptyValue): obj is EmptyValue {
     if (typeof obj !== 'object') {
@@ -227,8 +393,26 @@ function isEmptyObject<T>(obj: T | EmptyValue): obj is EmptyValue {
  * Mostly copied from https://medium.com/@lubaka.a/how-to-remove-lodash-performance-improvement-b306669ad0e1.
  */
 function isMergeableObject<TObject extends Record<string, unknown>>(value: unknown): value is TObject {
-    const isNonNullObject = value != null ? typeof value === 'object' : false;
-    return isNonNullObject && !(value instanceof RegExp) && !(value instanceof Date) && !Array.isArray(value);
+    return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof RegExp) && !(value instanceof Date);
+}
+
+/** Recognizes plain records, including values cloned in another realm by storage. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    if (value === null || typeof value !== 'object') {
+        return false;
+    }
+
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype === null || prototype === Object.prototype) {
+        return true;
+    }
+
+    if (typeof prototype !== 'object' || Object.getPrototypeOf(prototype) !== null) {
+        return false;
+    }
+
+    const constructor: unknown = Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
+    return typeof constructor === 'function' && Function.prototype.toString.call(constructor) === OBJECT_CONSTRUCTOR_SOURCE;
 }
 
 /** Checks whether both values are arrays with deep-equal contents. */
@@ -426,6 +610,8 @@ function chunkArray<T>(items: readonly T[], maxChunkSize: number): T[][] {
 
 export default {
     fastMerge,
+    applyMergePatch,
+    combineMergePatches,
     isEmptyObject,
     formatActionName,
     removeNestedNullValues,

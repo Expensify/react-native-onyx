@@ -2,7 +2,6 @@ import {deepEqual} from 'fast-equals';
 import bindAll from 'lodash.bindall';
 import type {ValueOf} from 'type-fest';
 import utils from './utils';
-import type {FastMergeOptions} from './utils';
 import type {CollectionKeyBase, KeyValueMapping, NonUndefined, OnyxCollection, OnyxKey, OnyxValue} from './types';
 import OnyxKeys from './OnyxKeys';
 import * as Logger from './Logger';
@@ -17,18 +16,6 @@ type CollectionSnapshot = Readonly<NonUndefined<OnyxCollection<KeyValueMapping[O
  * which relies on === equality to detect changes.
  */
 const FROZEN_EMPTY_COLLECTION: Readonly<NonUndefined<OnyxCollection<KeyValueMapping[OnyxKey]>>> = Object.freeze({});
-
-/**
- * Merge options shared by every cache write path (`merge()` and `hydrate()`'s fallback), so the
- * three call sites can't drift apart. Cached values must never hold nested nulls, and a source
- * object carrying the replace mark must replace the target object rather than merge into it.
- */
-const CACHE_MERGE_OPTIONS: FastMergeOptions = {
-    shouldRemoveNestedNulls: true,
-    objectRemovalMode: 'replace',
-    // Keeps cached references of deep-equal arrays, so unchanged merges are no-ops.
-    shouldKeepEqualArrays: true,
-};
 
 // Task constants
 const TASK = {
@@ -289,9 +276,9 @@ class OnyxCache {
                     // loaded from disk is the merge source, so it wins on any overlapping leaf key.
                     // Note: this only covers non-null writes. A `cache.set(key, null)` that lands before hydrate
                     // clears the nullish marker too, so a deletion racing init is still undone - same as before.
-                    const merged = utils.fastMerge(existing, value, CACHE_MERGE_OPTIONS).result;
+                    const merged = utils.applyMergePatch(existing, value);
 
-                    // fastMerge is reference-stable: returns the original target when
+                    // The cache merge returns the original target when
                     // nothing changed, so a simple === check detects no-ops.
                     if (merged === existing) {
                         continue;
@@ -299,7 +286,7 @@ class OnyxCache {
 
                     this.storageMap[key] = merged;
                 } else if (utils.needsNormalization(value)) {
-                    this.storageMap[key] = utils.fastMerge(undefined, value, CACHE_MERGE_OPTIONS).result;
+                    this.storageMap[key] = utils.applyMergePatch(undefined, value);
                 } else {
                     this.storageMap[key] = value;
                 }
@@ -353,9 +340,9 @@ class OnyxCache {
 
                 // Per-key merge instead of spreading the entire storageMap
                 const existing = this.storageMap[key];
-                const merged = utils.fastMerge(existing, value, CACHE_MERGE_OPTIONS).result;
+                const merged = utils.applyMergePatch(existing, value);
 
-                // fastMerge is reference-stable: returns the original target when
+                // The cache merge returns the original target when
                 // nothing changed, so a simple === check detects no-ops.
                 if (merged === existing) {
                     continue;

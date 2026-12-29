@@ -245,6 +245,18 @@ describe('Onyx', () => {
         });
 
         describe('merge', () => {
+            it('keeps untouched nested references when a field changes', () => {
+                const value = {nested: {items: [1]}, status: 'old'};
+                cache.set('mockKey', value);
+
+                cache.merge({mockKey: {status: 'new'}});
+
+                const merged = cache.get('mockKey');
+                expect(merged).not.toBe(value);
+                expect(merged).toHaveProperty('status', 'new');
+                expect(Object.getOwnPropertyDescriptor(merged, 'nested')?.value).toBe(value.nested);
+            });
+
             it('should create the value in cache when it does not exist', () => {
                 // Given empty cache
 
