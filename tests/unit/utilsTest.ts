@@ -800,7 +800,7 @@ describe('removeNestedNullValues with a null-free reference', () => {
     });
 });
 
-describe('mergeCachedValue', () => {
+describe('applyMergePatch', () => {
     const CACHE_OPTIONS = {shouldRemoveNestedNulls: true, objectRemovalMode: 'replace', shouldKeepEqualArrays: true} as const;
     const MARK = utils.ONYX_INTERNALS__REPLACE_OBJECT_MARK;
 
@@ -851,7 +851,7 @@ describe('mergeCachedValue', () => {
             deepFreeze(source);
 
             const expected = utils.fastMerge(target, source, CACHE_OPTIONS).result;
-            const actual = utils.mergeCachedValue(target, source);
+            const actual = utils.applyMergePatch(target, source);
 
             expect(actual).toStrictEqual(expected);
             expect(describeReferences(actual, target, source)).toStrictEqual(describeReferences(expected, target, source));
@@ -860,54 +860,54 @@ describe('mergeCachedValue', () => {
 
     it('returns the target when the source changes nothing', () => {
         const target = {a: 1, b: {c: [1, {d: 2}]}};
-        expect(utils.mergeCachedValue(target, {a: 1, b: {c: [1, {d: 2}]}, missing: null, ignored: undefined})).toBe(target);
+        expect(utils.applyMergePatch(target, {a: 1, b: {c: [1, {d: 2}]}, missing: null, ignored: undefined})).toBe(target);
     });
 
     it('leaves untouched nullish fields alone and honors explicit removals', () => {
         const target = {count: 1, old: null, missing: undefined};
-        expect(utils.mergeCachedValue(target, {count: 1})).toBe(target);
-        expect(utils.mergeCachedValue(target, {count: 2})).toStrictEqual({count: 2, old: null, missing: undefined});
-        expect(utils.mergeCachedValue(target, {old: null})).toStrictEqual({count: 1, missing: undefined});
+        expect(utils.applyMergePatch(target, {count: 1})).toBe(target);
+        expect(utils.applyMergePatch(target, {count: 2})).toStrictEqual({count: 2, old: null, missing: undefined});
+        expect(utils.applyMergePatch(target, {old: null})).toStrictEqual({count: 1, missing: undefined});
     });
 
     it('takes the source array without comparing it when a sibling changes or is removed', () => {
         const target = {a: [1], b: 1};
         const changed = {a: [1], b: 2};
         const removed = {a: [1], b: null};
-        expect(getProperty(utils.mergeCachedValue(target, changed), 'a')).toBe(changed.a);
-        expect(getProperty(utils.mergeCachedValue(target, removed), 'a')).toBe(removed.a);
+        expect(getProperty(utils.applyMergePatch(target, changed), 'a')).toBe(changed.a);
+        expect(getProperty(utils.applyMergePatch(target, removed), 'a')).toBe(removed.a);
     });
 
     it('replaces a marked object and drops the mark and nested nulls', () => {
-        const result = utils.mergeCachedValue({a: {old: 1}, b: 1}, {a: {[MARK]: true, x: 1, y: {z: null}}});
+        const result = utils.applyMergePatch({a: {old: 1}, b: 1}, {a: {[MARK]: true, x: 1, y: {z: null}}});
         expect(result).toStrictEqual({a: {x: 1, y: {}}, b: 1});
     });
 
     it('replaces a marked object even when the source shares its parent reference', () => {
         const target = {a: {x: {[MARK]: true, y: 1}}};
-        const result = utils.mergeCachedValue(target, {a: target.a});
+        const result = utils.applyMergePatch(target, {a: target.a});
         expect(result).toStrictEqual({a: {x: {y: 1}}});
         expect(getProperty(result, 'a')).not.toBe(target.a);
     });
 
     it('uses the source sign for zero only when another field changes', () => {
         const target = {a: -0, b: 1};
-        expect(utils.mergeCachedValue(target, {a: 0, b: 1})).toBe(target);
-        expect(getProperty(utils.mergeCachedValue(target, {a: 0, b: 2}), 'a')).toBe(0);
+        expect(utils.applyMergePatch(target, {a: 0, b: 1})).toBe(target);
+        expect(getProperty(utils.applyMergePatch(target, {a: 0, b: 2}), 'a')).toBe(0);
     });
 
     it('keeps a trailing signed-zero update when updating and removing other fields', () => {
         const target = {update: 1, remove: 3, zero: -0};
         const source = {update: 2, remove: null, zero: 0};
 
-        expect(utils.mergeCachedValue(target, source)).toStrictEqual({update: 2, zero: 0});
+        expect(utils.applyMergePatch(target, source)).toStrictEqual({update: 2, zero: 0});
     });
 
     it('copies only enumerable string keys when the target changes', () => {
         const symbol = Symbol('other');
         const target = {a: 1, [symbol]: 2};
-        expect(utils.mergeCachedValue(target, {a: 1})).toBe(target);
-        expect(utils.mergeCachedValue(target, {a: 2})).toStrictEqual({a: 2});
+        expect(utils.applyMergePatch(target, {a: 1})).toBe(target);
+        expect(utils.applyMergePatch(target, {a: 2})).toStrictEqual({a: 2});
     });
 
     it('reads a newly added field only once when looking ahead for removals', () => {
@@ -922,13 +922,13 @@ describe('mergeCachedValue', () => {
             remove: null,
         };
 
-        expect(utils.mergeCachedValue(target, source)).toStrictEqual({existing: 2, added: 1});
+        expect(utils.applyMergePatch(target, source)).toStrictEqual({existing: 2, added: 1});
         expect(reads).toBe(1);
     });
 
     it('does not put the source object itself in the result', () => {
         const source = {a: {b: 1}};
-        const result = utils.mergeCachedValue({}, source);
+        const result = utils.applyMergePatch({}, source);
         expect(getProperty(result, 'a')).toStrictEqual(source.a);
         expect(getProperty(result, 'a')).not.toBe(source.a);
     });

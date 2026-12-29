@@ -46,7 +46,8 @@ type FastMergeResult<TValue> = {
 };
 
 const ONYX_INTERNALS__REPLACE_OBJECT_MARK = 'ONYX_INTERNALS__REPLACE_OBJECT_MARK';
-const CACHE_MERGE_OPTIONS: FastMergeOptions = {
+const OBJECT_CONSTRUCTOR_SOURCE = Function.prototype.toString.call(Object);
+const APPLY_PATCH_FALLBACK_OPTIONS: FastMergeOptions = {
     shouldRemoveNestedNulls: true,
     objectRemovalMode: 'replace',
     shouldKeepEqualArrays: true,
@@ -167,10 +168,7 @@ function mergeObject<TObject extends Record<string, unknown>>(
             continue;
         }
 
-        // If "shouldMarkRemovedObjects" is enabled and the previous merge change (targetProperty) is null,
-        // it means we want to fully replace this object when merging the batched changes with the Onyx value.
-        // To achieve this, we first mark these nested objects with an internal flag.
-        // When calling fastMerge again with "mark" removal mode, the marked objects will be removed.
+        // If a batch recreates a deleted object, keep the replacement instruction for patch application.
         if (options.objectRemovalMode === 'mark' && targetProperty === null) {
             hasChanged = true;
             targetProperty = {[ONYX_INTERNALS__REPLACE_OBJECT_MARK]: true};
@@ -230,19 +228,19 @@ function copyMergeTarget(target: Record<string, unknown>, removedKeys?: Readonly
     return copy;
 }
 
-/** Applies only the fields in the cache update. Untouched cached fields are not cleaned during a merge. */
-function mergeCachedValue(target: unknown, source: unknown): unknown {
+/** Applies a patch without visiting untouched fields, reusing the target when the patch changes nothing. */
+function applyMergePatch(target: unknown, source: unknown): unknown {
     if (!isMergeableObject(source)) {
         return areDeepEqualArrays(target, source) ? target : source;
     }
 
-    return mergeCachedObject(target, source);
+    return applyObjectPatch(target, source);
 }
 
-/** Merges into a cached plain object, copying it only on a change. */
-function mergeCachedObject(target: unknown, source: Record<string, unknown>): unknown {
+/** Patches a plain object, copying it only on a change. */
+function applyObjectPatch(target: unknown, source: Record<string, unknown>): unknown {
     if (!isPlainObject(target)) {
-        return fastMerge(target, source, CACHE_MERGE_OPTIONS).result;
+        return fastMerge(target, source, APPLY_PATCH_FALLBACK_OPTIONS).result;
     }
 
     const sourceKeys = Object.keys(source);
@@ -250,6 +248,8 @@ function mergeCachedObject(target: unknown, source: Record<string, unknown>): un
     let remainingValues: unknown[] | undefined;
     let remainingStart = 0;
     let removedKeys: Set<string> | undefined;
+    // A different sign of zero only affects the output if another change creates a copy.
+    let signedZeroUpdates: Array<[string, number]> | undefined;
     // Deep-compare arrays only if there were no other changes at this level.
     let replacedArrayKeys: string[] | undefined;
 
@@ -277,7 +277,7 @@ function mergeCachedObject(target: unknown, source: Record<string, unknown>): un
                 // A marked replacement can still hold nulls.
                 mergedProperty = removeNestedNullValues(sourcePropertyWithoutMark);
             } else {
-                mergedProperty = mergeCachedObject(targetProperty, sourceProperty);
+                mergedProperty = applyObjectPatch(targetProperty, sourceProperty);
                 if (mergedProperty === targetProperty) {
                     continue;
                 }
@@ -287,9 +287,11 @@ function mergeCachedObject(target: unknown, source: Record<string, unknown>): un
             // the target, but uses the source's sign if a sibling changes.
             if (sourceProperty === 0 && !Object.is(sourceProperty, targetProperty)) {
                 if (!result) {
-                    return fastMerge(target, source, CACHE_MERGE_OPTIONS).result;
+                    signedZeroUpdates ??= [];
+                    signedZeroUpdates.push([key, sourceProperty]);
+                } else {
+                    result[key] = sourceProperty;
                 }
-                result[key] = sourceProperty;
             }
             continue;
         } else if (!result && !removedKeys && Array.isArray(targetProperty) && Array.isArray(sourceProperty)) {
@@ -329,7 +331,34 @@ function mergeCachedObject(target: unknown, source: Record<string, unknown>): un
         }
     }
 
-    return result ?? (removedKeys ? copyMergeTarget(target, removedKeys) : target);
+    if (!result && !removedKeys) {
+        return target;
+    }
+
+    result ??= copyMergeTarget(target, removedKeys);
+    if (signedZeroUpdates) {
+        for (const [key, value] of signedZeroUpdates) {
+            result[key] = value;
+        }
+    }
+    return result;
+}
+
+/** Batches patches while preserving null deletions and marking objects recreated after a deletion. */
+function combineMergePatches<TChange>(changes: TChange[]): FastMergeResult<TChange>;
+function combineMergePatches(changes: unknown[]): FastMergeResult<unknown> {
+    const lastChange = changes.at(-1);
+    const metadata: FastMergeMetadata = {replaceNullPatches: []};
+    if (Array.isArray(lastChange) || !changes.some((change) => change && typeof change === 'object')) {
+        return {result: lastChange, replaceNullPatches: metadata.replaceNullPatches};
+    }
+
+    const options: FastMergeOptions = {objectRemovalMode: 'mark'};
+    let result: unknown = {};
+    for (const change of changes) {
+        result = fastMerge(result, change, options, metadata).result;
+    }
+    return {result, replaceNullPatches: metadata.replaceNullPatches};
 }
 
 /** Checks whether the given object is an object and not null/undefined. */
@@ -358,9 +387,23 @@ function isMergeableObject<TObject extends Record<string, unknown>>(value: unkno
     return isNonNullObject && !(value instanceof RegExp) && !(value instanceof Date) && !Array.isArray(value);
 }
 
-/** Checks whether a value is an ordinary object in this realm. */
+/** Recognizes plain records, including values cloned in another realm by storage. */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
+    if (value === null || typeof value !== 'object') {
+        return false;
+    }
+
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype === null || prototype === Object.prototype) {
+        return true;
+    }
+
+    if (typeof prototype !== 'object' || Object.getPrototypeOf(prototype) !== null) {
+        return false;
+    }
+
+    const constructor: unknown = Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
+    return typeof constructor === 'function' && Function.prototype.toString.call(constructor) === OBJECT_CONSTRUCTOR_SOURCE;
 }
 
 /** Checks whether both values are arrays with deep-equal contents. */
@@ -558,7 +601,8 @@ function chunkArray<T>(items: readonly T[], maxChunkSize: number): T[][] {
 
 export default {
     fastMerge,
-    mergeCachedValue,
+    applyMergePatch,
+    combineMergePatches,
     isEmptyObject,
     formatActionName,
     removeNestedNullValues,

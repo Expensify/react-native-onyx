@@ -714,7 +714,7 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
                         // Remove the collection-related key from the updateQueue so that it won't be processed individually.
                         delete updateQueue[key];
 
-                        const batchedChanges = OnyxUtils.mergeAndMarkChanges(operations);
+                        const batchedChanges = utils.combineMergePatches(operations);
                         if (operations[0] === null) {
                             // eslint-disable-next-line no-param-reassign
                             queue.set[key] = batchedChanges.result;
@@ -751,7 +751,7 @@ function update<TKey extends OnyxKey>(data: Array<OnyxUpdate<TKey>>): Promise<vo
 
             for (const [key, operations] of Object.entries(updateQueue)) {
                 if (operations[0] === null) {
-                    const batchedChanges = OnyxUtils.mergeChanges(operations).result;
+                    const batchedChanges = OnyxUtils.mergeChanges(operations);
                     promises.push(() => set(key, batchedChanges));
                     continue;
                 }

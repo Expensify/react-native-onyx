@@ -31,7 +31,6 @@ import type {
     OnyxMultiSetInput,
     RetriableOnyxOperation,
 } from './types';
-import type {FastMergeOptions, FastMergeResult} from './utils';
 import utils from './utils';
 import type {DeferredTask} from './createDeferredTask';
 import createDeferredTask from './createDeferredTask';
@@ -829,65 +828,16 @@ function prepareKeyValuePairsForStorage(
  * @param changes Array of changes that should be merged
  * @param existingValue The existing value that should be merged with the changes
  */
-function mergeChanges<TValue extends OnyxInput<OnyxKey> | undefined, TChange extends OnyxInput<OnyxKey> | undefined>(changes: TChange[], existingValue?: TValue): FastMergeResult<TChange> {
-    return mergeInternal('merge', changes, existingValue);
-}
-
-/**
- * Merges an array of changes with an existing value or creates a single change.
- * It will also mark deep nested objects that need to be entirely replaced during the merge.
- *
- * @param changes Array of changes that should be merged
- * @param existingValue The existing value that should be merged with the changes
- */
-function mergeAndMarkChanges<TValue extends OnyxInput<OnyxKey> | undefined, TChange extends OnyxInput<OnyxKey> | undefined>(
-    changes: TChange[],
-    existingValue?: TValue,
-): FastMergeResult<TChange> {
-    return mergeInternal('mark', changes, existingValue);
-}
-
-/**
- * Merges an array of changes with an existing value or creates a single change.
- *
- * @param changes Array of changes that should be merged
- * @param existingValue The existing value that should be merged with the changes
- */
-function mergeInternal<TValue extends OnyxInput<OnyxKey> | undefined, TChange extends OnyxInput<OnyxKey> | undefined>(
-    mode: 'merge' | 'mark',
-    changes: TChange[],
-    existingValue?: TValue,
-): FastMergeResult<TChange> {
+function mergeChanges<TValue extends OnyxInput<OnyxKey> | undefined, TChange extends OnyxInput<OnyxKey> | undefined>(changes: TChange[], existingValue?: TValue): TChange {
     const lastChange = changes?.at(-1);
-
+    let mergedValue: unknown = lastChange;
     if (Array.isArray(lastChange)) {
-        return {result: lastChange, replaceNullPatches: []};
+        mergedValue = utils.applyMergePatch(existingValue, lastChange);
+    } else if (changes.some((change) => change && typeof change === 'object')) {
+        mergedValue = changes.reduce<unknown>(utils.applyMergePatch, existingValue ?? {});
     }
 
-    if (changes.some((change) => change && typeof change === 'object')) {
-        // Object values are then merged one after the other
-        return changes.reduce<FastMergeResult<TChange>>(
-            (modifiedData, change) => {
-                const options: FastMergeOptions = mode === 'merge' ? {shouldRemoveNestedNulls: true, objectRemovalMode: 'replace'} : {objectRemovalMode: 'mark'};
-                const {result, replaceNullPatches} = utils.fastMerge(modifiedData.result, change, options);
-
-                // eslint-disable-next-line no-param-reassign
-                modifiedData.result = result;
-                // eslint-disable-next-line no-param-reassign
-                modifiedData.replaceNullPatches = [...modifiedData.replaceNullPatches, ...replaceNullPatches];
-
-                return modifiedData;
-            },
-            {
-                result: (existingValue ?? {}) as TChange,
-                replaceNullPatches: [],
-            },
-        );
-    }
-
-    // If we have anything else we can't merge it so we'll
-    // simply return the last value that was queued
-    return {result: lastChange as TChange, replaceNullPatches: []};
+    return mergedValue as TChange;
 }
 
 /**
@@ -1569,6 +1519,14 @@ function mergeCollectionWithPatches<TKey extends CollectionKeyBase>(
                 const previousCollection = getCachedCollection(collectionKey, existingKeys);
 
                 cache.merge(finalMergedCollection);
+                // An array patch replaces the whole value. Reuse the cache's chosen array so an in-memory
+                // provider doesn't have to deep-compare the same arrays again. Still write it even on a cache hit.
+                for (const pair of keyValuePairsForExistingCollection) {
+                    const [key, value] = pair;
+                    if (Array.isArray(value)) {
+                        pair[1] = cache.get(key);
+                    }
+                }
                 // Skip subscriber notification on retry — already notified on attempt 0.
                 if (!retryAttempt) {
                     const partialForNotify = keysToRemove.length > 0 ? {...finalMergedCollection, ...Object.fromEntries(keysToRemove.map((key) => [key, undefined]))} : finalMergedCollection;
@@ -1759,7 +1717,6 @@ const OnyxUtils = {
     hasStaleMergeRead,
     prepareKeyValuePairsForStorage,
     mergeChanges,
-    mergeAndMarkChanges,
     initializeWithDefaultKeyStates,
     getSnapshotKey,
     multiGet,

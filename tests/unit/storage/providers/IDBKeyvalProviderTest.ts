@@ -154,6 +154,41 @@ describe('IDBKeyValProvider', () => {
     });
 
     describe('multiMerge', () => {
+        it('does not rewrite a stored array when its patch is deep-equal', async () => {
+            const key = ONYXKEYS.TEST_KEY_3;
+            await IDBKeyValProvider.setItem(key, [{id: 1}]);
+
+            const put = jest.spyOn(IDBObjectStore.prototype, 'put');
+            try {
+                await IDBKeyValProvider.multiMerge([[key, [{id: 1}]]]);
+
+                expect(put).not.toHaveBeenCalled();
+            } finally {
+                put.mockRestore();
+            }
+        });
+
+        it.each([{first: [2]}, {first: null}])('writes a later patch equal to the original value after an earlier write ($first)', async ({first}) => {
+            const key = ONYXKEYS.TEST_KEY_3;
+            await IDBKeyValProvider.setItem(key, [1]);
+
+            await IDBKeyValProvider.multiMerge([
+                [key, first],
+                [key, [1]],
+            ]);
+
+            expect(await IDB.get(key, IDBKeyValProvider.store)).toEqual([1]);
+        });
+
+        it('leaves untouched nulls in storage while honoring explicit deletions', async () => {
+            const key = ONYXKEYS.TEST_KEY_3;
+            await IDBKeyValProvider.setItem(key, {count: 1, untouched: null, remove: true});
+
+            await IDBKeyValProvider.multiMerge([[key, {count: 2, remove: null}]]);
+
+            expect(await IDB.get(key, IDBKeyValProvider.store)).toEqual({count: 2, untouched: null});
+        });
+
         it('should merge multiple keys in a batch', async () => {
             await IDB.setMany(testEntries, IDBKeyValProvider.store);
             const changedEntries: Array<[string, unknown]> = [

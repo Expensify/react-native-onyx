@@ -3,6 +3,7 @@ import OnyxUtils from '../OnyxUtils';
 import type {OnyxInput, OnyxKey, OnyxValue} from '../types';
 import cache from '../OnyxCache';
 import Storage from '../storage';
+import utils from '../utils';
 import type {ApplyMerge} from './types';
 
 const applyMerge: ApplyMerge = <TKey extends OnyxKey, TValue extends OnyxInput<TKey> | undefined, TChange extends OnyxInput<TKey> | undefined>(
@@ -15,10 +16,10 @@ const applyMerge: ApplyMerge = <TKey extends OnyxKey, TValue extends OnyxInput<T
 
     // We first batch the changes into a single change with object removal marks,
     // so that SQLite can merge the changes more efficiently.
-    const {result: batchedChanges, replaceNullPatches} = OnyxUtils.mergeAndMarkChanges(validChanges);
+    const {result: batchedChanges, replaceNullPatches} = utils.combineMergePatches(validChanges);
 
-    // We then merge the batched changes with the existing value, because we need to final merged value to broadcast to subscribers.
-    const {result: mergedValue} = OnyxUtils.mergeChanges([batchedChanges], baseValue);
+    // Apply the batched patch to the existing value for subscribers.
+    const mergedValue = OnyxUtils.mergeChanges([batchedChanges], baseValue);
 
     // In cache, we don't want to remove the key if it's null to improve performance and speed up the next merge.
     const hasChanged = cache.hasValueChanged(key, mergedValue);

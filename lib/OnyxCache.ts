@@ -276,7 +276,7 @@ class OnyxCache {
                     // loaded from disk is the merge source, so it wins on any overlapping leaf key.
                     // Note: this only covers non-null writes. A `cache.set(key, null)` that lands before hydrate
                     // clears the nullish marker too, so a deletion racing init is still undone - same as before.
-                    const merged = utils.mergeCachedValue(existing, value);
+                    const merged = utils.applyMergePatch(existing, value);
 
                     // The cache merge returns the original target when
                     // nothing changed, so a simple === check detects no-ops.
@@ -286,7 +286,7 @@ class OnyxCache {
 
                     this.storageMap[key] = merged;
                 } else if (utils.needsNormalization(value)) {
-                    this.storageMap[key] = utils.mergeCachedValue(undefined, value);
+                    this.storageMap[key] = utils.applyMergePatch(undefined, value);
                 } else {
                     this.storageMap[key] = value;
                 }
@@ -340,7 +340,7 @@ class OnyxCache {
 
                 // Per-key merge instead of spreading the entire storageMap
                 const existing = this.storageMap[key];
-                const merged = utils.mergeCachedValue(existing, value);
+                const merged = utils.applyMergePatch(existing, value);
 
                 // The cache merge returns the original target when
                 // nothing changed, so a simple === check detects no-ops.

@@ -87,17 +87,20 @@ const provider: StorageProvider<UseStore | undefined> = {
             const getValues = Promise.all(pairs.map(([key]) => IDB.promisifyRequest<OnyxValue<OnyxKey>>(store.get(key))));
 
             return getValues.then((values) => {
+                const writtenKeys = new Set<OnyxKey>();
                 for (const [index, [key, value]] of pairs.entries()) {
                     if (value === null) {
                         store.delete(key);
                     } else {
-                        const newValue = utils.fastMerge(values[index] as Record<string, unknown>, value as Record<string, unknown>, {
-                            shouldRemoveNestedNulls: true,
-                            objectRemovalMode: 'replace',
-                        }).result;
-
+                        const existingValue = values[index];
+                        const newValue = utils.applyMergePatch(existingValue, value);
+                        // Reads happen before any writes. An earlier patch to this key can invalidate the no-op.
+                        if (existingValue !== undefined && Object.is(newValue, existingValue) && !writtenKeys.has(key)) {
+                            continue;
+                        }
                         store.put(newValue, key);
                     }
+                    writtenKeys.add(key);
                 }
 
                 return promisifyWriteTransaction(store.transaction);
