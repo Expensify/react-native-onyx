@@ -20,7 +20,7 @@ const FROZEN_EMPTY_COLLECTION: Readonly<NonUndefined<OnyxCollection<KeyValueMapp
 
 /**
  * Merge options shared by every cache write path (`merge()` and `hydrate()`'s fallback), so the
- * three call sites can't drift apart. Cached values must never hold nested nulls, and a source
+ * three call sites can't drift apart. Cached values must never hold nested null or undefined properties, and a source
  * object carrying the replace mark must replace the target object rather than merge into it.
  */
 const CACHE_MERGE_OPTIONS: FastMergeOptions = {
@@ -28,7 +28,15 @@ const CACHE_MERGE_OPTIONS: FastMergeOptions = {
     objectRemovalMode: 'replace',
     // Keeps cached references of deep-equal arrays, so unchanged merges are no-ops.
     shouldKeepEqualArrays: true,
+    isTargetNormalized: true,
 };
+
+/** Detects a broken cache invariant before the merge skips untouched fields. */
+function checkCachedMergeTarget(key: OnyxKey, value: unknown): void {
+    if (process.env.NODE_ENV === 'development' && utils.needsNormalization(value)) {
+        Logger.logAlert(`Cached value for key "${key}" needs normalization. Onyx values must not be mutated in place.`);
+    }
+}
 
 // Task constants
 const TASK = {
@@ -289,6 +297,7 @@ class OnyxCache {
                     // loaded from disk is the merge source, so it wins on any overlapping leaf key.
                     // Note: this only covers non-null writes. A `cache.set(key, null)` that lands before hydrate
                     // clears the nullish marker too, so a deletion racing init is still undone - same as before.
+                    checkCachedMergeTarget(key, existing);
                     const merged = utils.fastMerge(existing, value, CACHE_MERGE_OPTIONS).result;
 
                     // fastMerge is reference-stable: returns the original target when
@@ -353,6 +362,7 @@ class OnyxCache {
 
                 // Per-key merge instead of spreading the entire storageMap
                 const existing = this.storageMap[key];
+                checkCachedMergeTarget(key, existing);
                 const merged = utils.fastMerge(existing, value, CACHE_MERGE_OPTIONS).result;
 
                 // fastMerge is reference-stable: returns the original target when

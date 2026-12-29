@@ -3,6 +3,7 @@ import type OnyxCache from '../../lib/OnyxCache';
 import type {CacheTask} from '../../lib/OnyxCache';
 import type OnyxKeysType from '../../lib/OnyxKeys';
 import type MockedStorage from '../../lib/storage/__mocks__';
+import type * as LoggerModule from '../../lib/Logger';
 import type {InitOptions} from '../../lib/types';
 import waitForPromisesToResolve from '../utils/waitForPromisesToResolve';
 
@@ -245,6 +246,35 @@ describe('Onyx', () => {
         });
 
         describe('merge', () => {
+            it('keeps untouched nested references when a field changes', () => {
+                const value = {nested: {items: [1]}, status: 'old'};
+                cache.set('mockKey', value);
+
+                cache.merge({mockKey: {status: 'new'}});
+
+                const merged = cache.get('mockKey');
+                expect(merged).not.toBe(value);
+                expect(merged).toHaveProperty('status', 'new');
+                expect(Object.getOwnPropertyDescriptor(merged, 'nested')?.value).toBe(value.nested);
+            });
+
+            it.each(['merge', 'hydrate'] as const)('warns in development when %s sees an invalid cached target', (method) => {
+                const env = jest.replaceProperty(process.env, 'NODE_ENV', 'development');
+                const logger = jest.requireActual<typeof LoggerModule>('../../lib/Logger');
+                const logAlert = jest.spyOn(logger, 'logAlert').mockImplementation(() => {});
+                try {
+                    cache.set('mockKey', {sensitiveField: 'sensitive value', removed: null});
+
+                    cache[method]({mockKey: {updated: true}});
+
+                    expect(logAlert).toHaveBeenCalledTimes(1);
+                    expect(logAlert).toHaveBeenCalledWith('Cached value for key "mockKey" needs normalization. Onyx values must not be mutated in place.');
+                } finally {
+                    logAlert.mockRestore();
+                    env.restore();
+                }
+            });
+
             it('should create the value in cache when it does not exist', () => {
                 // Given empty cache
 

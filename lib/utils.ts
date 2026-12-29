@@ -30,6 +30,13 @@ type FastMergeOptions = {
      * Arrays inside an object are only compared when nothing else in it changed. Costs a deep comparison per array.
      */
     shouldKeepEqualArrays?: boolean;
+
+    /**
+     * The target has no nested null or undefined properties outside arrays. Lets the merge visit
+     * only the keys in the source until it needs to copy the target.
+     * Only applies with "shouldRemoveNestedNulls" and outside "mark" mode.
+     */
+    isTargetNormalized?: boolean;
 };
 
 type FastMergeMetadata = {
@@ -69,15 +76,29 @@ function fastMerge<TValue>(target: TValue, source: TValue, options?: FastMergeOp
         return {result, replaceNullPatches: metadata.replaceNullPatches};
     }
 
-    const optionsWithDefaults: FastMergeOptions = {
-        shouldRemoveNestedNulls: options?.shouldRemoveNestedNulls ?? false,
-        objectRemovalMode: options?.objectRemovalMode ?? 'none',
-        shouldKeepEqualArrays: options?.shouldKeepEqualArrays ?? false,
-    };
+    const canMergeIntoNormalizedTarget =
+        options?.isTargetNormalized &&
+        options.shouldRemoveNestedNulls &&
+        options.objectRemovalMode !== 'mark' &&
+        isPlainObject(target) &&
+        !Object.hasOwn(target, '__proto__') &&
+        !Object.hasOwn(source, '__proto__');
 
-    const mergedValue = mergeObject(target, source as Record<string, unknown>, optionsWithDefaults, metadata, basePath) as TValue;
+    const mergedValue = canMergeIntoNormalizedTarget
+        ? mergeIntoNormalizedTarget(target, source, options, metadata, basePath)
+        : mergeObject(
+              target,
+              source,
+              {
+                  shouldRemoveNestedNulls: options?.shouldRemoveNestedNulls ?? false,
+                  objectRemovalMode: options?.objectRemovalMode ?? 'none',
+                  shouldKeepEqualArrays: options?.shouldKeepEqualArrays ?? false,
+              },
+              metadata,
+              basePath,
+          );
 
-    return {result: mergedValue, replaceNullPatches: metadata.replaceNullPatches};
+    return {result: mergedValue as TValue, replaceNullPatches: metadata.replaceNullPatches};
 }
 
 /**
@@ -205,6 +226,103 @@ function mergeObject<TObject extends Record<string, unknown>>(
     return targetObject as TObject;
 }
 
+/** Copies the same enumerable string keys as mergeObject. */
+function copyMergeTarget(target: Record<string, unknown>): Record<string, unknown> {
+    if (Object.getOwnPropertySymbols(target).length === 0) {
+        return {...target};
+    }
+
+    const copy: Record<string, unknown> = {};
+    for (const key of Object.keys(target)) {
+        copy[key] = target[key];
+    }
+    return copy;
+}
+
+/** Merges into an already normalized plain object, copying it only on a change. */
+function mergeIntoNormalizedTarget(
+    target: Record<string, unknown>,
+    source: Record<string, unknown>,
+    options: FastMergeOptions,
+    metadata: FastMergeMetadata,
+    basePath: string[],
+): Record<string, unknown> {
+    let result: Record<string, unknown> | undefined;
+    let removedKeys: Set<string> | undefined;
+    // Deep-compare arrays only if there were no other changes at this level.
+    let replacedArrayKeys: string[] | undefined;
+
+    for (const key of Object.keys(source)) {
+        const sourceProperty = source[key];
+
+        if (sourceProperty === undefined) {
+            continue;
+        }
+        if (sourceProperty === null) {
+            if (Object.hasOwn(target, key)) {
+                removedKeys ??= new Set();
+                removedKeys.add(key);
+            }
+            continue;
+        }
+
+        const targetProperty = target[key];
+        let mergedProperty: unknown = sourceProperty;
+        if (isMergeableObject(sourceProperty)) {
+            if (options.objectRemovalMode === 'replace' && sourceProperty[ONYX_INTERNALS__REPLACE_OBJECT_MARK]) {
+                const sourcePropertyWithoutMark = {...sourceProperty};
+                delete sourcePropertyWithoutMark[ONYX_INTERNALS__REPLACE_OBJECT_MARK];
+                // A marked replacement can still hold nulls.
+                mergedProperty = removeNestedNullValues(sourcePropertyWithoutMark);
+            } else {
+                mergedProperty = fastMerge(targetProperty, sourceProperty, options, metadata, basePath).result;
+                if (mergedProperty === targetProperty) {
+                    continue;
+                }
+            }
+        } else if (sourceProperty === targetProperty) {
+            // The regular merge treats signed zeros as equal when deciding whether to reuse
+            // the target, but uses the source's sign if a sibling changes.
+            if (sourceProperty === 0 && !Object.is(sourceProperty, targetProperty)) {
+                return mergeObject(target, source, options, metadata, basePath);
+            }
+            continue;
+        } else if (options.shouldKeepEqualArrays && !result && !removedKeys && Array.isArray(targetProperty) && Array.isArray(sourceProperty)) {
+            replacedArrayKeys ??= [];
+            replacedArrayKeys.push(key);
+            continue;
+        }
+
+        result ??= copyMergeTarget(target);
+        result[key] = mergedProperty;
+    }
+
+    if (replacedArrayKeys) {
+        if (!result && !removedKeys && replacedArrayKeys.every((key) => deepEqual(target[key], source[key]))) {
+            return target;
+        }
+
+        result ??= copyMergeTarget(target);
+        for (const key of replacedArrayKeys) {
+            result[key] = source[key];
+        }
+    }
+
+    if (!removedKeys) {
+        return result ?? target;
+    }
+
+    // Rebuild rather than using delete, which can put objects into dictionary mode.
+    const merged = result ?? target;
+    const resultWithoutRemovedKeys: Record<string, unknown> = {};
+    for (const key of Object.keys(merged)) {
+        if (!removedKeys.has(key)) {
+            resultWithoutRemovedKeys[key] = merged[key];
+        }
+    }
+    return resultWithoutRemovedKeys;
+}
+
 /** Checks whether the given object is an object and not null/undefined. */
 function isEmptyObject<T>(obj: T | EmptyValue): obj is EmptyValue {
     if (typeof obj !== 'object') {
@@ -229,6 +347,11 @@ function isEmptyObject<T>(obj: T | EmptyValue): obj is EmptyValue {
 function isMergeableObject<TObject extends Record<string, unknown>>(value: unknown): value is TObject {
     const isNonNullObject = value != null ? typeof value === 'object' : false;
     return isNonNullObject && !(value instanceof RegExp) && !(value instanceof Date) && !Array.isArray(value);
+}
+
+/** Checks whether a value is an ordinary object in this realm. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
 }
 
 /** Checks whether both values are arrays with deep-equal contents. */

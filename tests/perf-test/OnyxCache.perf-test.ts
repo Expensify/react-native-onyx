@@ -134,16 +134,32 @@ describe('OnyxCache', () => {
     });
 
     describe('merge', () => {
+        const populateCache = () => {
+            resetCacheBeforeEachMeasure();
+            for (const [key, value] of Object.entries(mockedReportActionsMap)) cache.set(key, value);
+        };
+
         test('one call merging 10k keys', async () => {
             const changedReportActions = Object.fromEntries(
                 Object.entries(mockedReportActionsMap).map(([k, v]) => [k, createRandomReportAction(Number(v.reportActionID))] as const),
             ) as GenericCollection;
 
             await measureFunction(() => cache.merge(changedReportActions), {
-                beforeEach: async () => {
-                    resetCacheBeforeEachMeasure();
-                    for (const [k, v] of Object.entries(mockedReportActionsMap)) cache.set(k, v);
-                },
+                beforeEach: populateCache,
+            });
+        });
+
+        test('one call merging a small change across 10k keys', async () => {
+            const changes = Object.fromEntries(mockedReportActionsKeys.map((key) => [key, {pendingAction: 'update'}]));
+            await measureFunction(() => cache.merge(changes), {
+                beforeEach: populateCache,
+            });
+        });
+
+        test('one call merging deep-equal values across 10k keys', async () => {
+            const changes = structuredClone(mockedReportActionsMap);
+            await measureFunction(() => cache.merge(changes), {
+                beforeEach: populateCache,
             });
         });
     });
