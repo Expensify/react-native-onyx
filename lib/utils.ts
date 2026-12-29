@@ -30,13 +30,6 @@ type FastMergeOptions = {
      * Arrays inside an object are only compared when nothing else in it changed. Costs a deep comparison per array.
      */
     shouldKeepEqualArrays?: boolean;
-
-    /**
-     * The target has no nested null or undefined properties outside arrays. Lets the merge visit
-     * only the keys in the source until it needs to copy the target.
-     * Only applies with "shouldRemoveNestedNulls" and outside "mark" mode.
-     */
-    targetHasNoNestedNullishValues?: boolean;
 };
 
 type FastMergeMetadata = {
@@ -53,6 +46,11 @@ type FastMergeResult<TValue> = {
 };
 
 const ONYX_INTERNALS__REPLACE_OBJECT_MARK = 'ONYX_INTERNALS__REPLACE_OBJECT_MARK';
+const CACHE_MERGE_OPTIONS: FastMergeOptions = {
+    shouldRemoveNestedNulls: true,
+    objectRemovalMode: 'replace',
+    shouldKeepEqualArrays: true,
+};
 
 /**
  * Merges two objects and removes null values if "shouldRemoveNestedNulls" is set to true
@@ -76,23 +74,19 @@ function fastMerge<TValue>(target: TValue, source: TValue, options?: FastMergeOp
         return {result, replaceNullPatches: metadata.replaceNullPatches};
     }
 
-    const canMergeIntoNullishFreeTarget = options?.targetHasNoNestedNullishValues && options.shouldRemoveNestedNulls && options.objectRemovalMode !== 'mark' && isPlainObject(target);
+    const mergedValue = mergeObject(
+        target,
+        source,
+        {
+            shouldRemoveNestedNulls: options?.shouldRemoveNestedNulls ?? false,
+            objectRemovalMode: options?.objectRemovalMode ?? 'none',
+            shouldKeepEqualArrays: options?.shouldKeepEqualArrays ?? false,
+        },
+        metadata,
+        basePath,
+    );
 
-    const mergedValue = canMergeIntoNullishFreeTarget
-        ? mergeIntoNullishFreeTarget(target, source, options, metadata, basePath)
-        : mergeObject(
-              target,
-              source,
-              {
-                  shouldRemoveNestedNulls: options?.shouldRemoveNestedNulls ?? false,
-                  objectRemovalMode: options?.objectRemovalMode ?? 'none',
-                  shouldKeepEqualArrays: options?.shouldKeepEqualArrays ?? false,
-              },
-              metadata,
-              basePath,
-          );
-
-    return {result: mergedValue as TValue, replaceNullPatches: metadata.replaceNullPatches};
+    return {result: mergedValue, replaceNullPatches: metadata.replaceNullPatches};
 }
 
 /**
@@ -236,14 +230,21 @@ function copyMergeTarget(target: Record<string, unknown>, removedKeys?: Readonly
     return copy;
 }
 
-/** Merges into a plain object with no nested nullish values, copying it only on a change. */
-function mergeIntoNullishFreeTarget(
-    target: Record<string, unknown>,
-    source: Record<string, unknown>,
-    options: FastMergeOptions,
-    metadata: FastMergeMetadata,
-    basePath: string[],
-): Record<string, unknown> {
+/** Applies only the fields in the cache update. Untouched cached fields are not cleaned during a merge. */
+function mergeCachedValue(target: unknown, source: unknown): unknown {
+    if (!isMergeableObject(source)) {
+        return areDeepEqualArrays(target, source) ? target : source;
+    }
+
+    return mergeCachedObject(target, source);
+}
+
+/** Merges into a cached plain object, copying it only on a change. */
+function mergeCachedObject(target: unknown, source: Record<string, unknown>): unknown {
+    if (!isPlainObject(target)) {
+        return fastMerge(target, source, CACHE_MERGE_OPTIONS).result;
+    }
+
     const sourceKeys = Object.keys(source);
     let result: Record<string, unknown> | undefined;
     let remainingValues: unknown[] | undefined;
@@ -270,13 +271,13 @@ function mergeIntoNullishFreeTarget(
         const targetProperty = target[key];
         let mergedProperty: unknown = sourceProperty;
         if (isMergeableObject(sourceProperty)) {
-            if (options.objectRemovalMode === 'replace' && sourceProperty[ONYX_INTERNALS__REPLACE_OBJECT_MARK]) {
+            if (sourceProperty[ONYX_INTERNALS__REPLACE_OBJECT_MARK]) {
                 const sourcePropertyWithoutMark = {...sourceProperty};
                 delete sourcePropertyWithoutMark[ONYX_INTERNALS__REPLACE_OBJECT_MARK];
                 // A marked replacement can still hold nulls.
                 mergedProperty = removeNestedNullValues(sourcePropertyWithoutMark);
             } else {
-                mergedProperty = fastMerge(targetProperty, sourceProperty, options, metadata, basePath).result;
+                mergedProperty = mergeCachedObject(targetProperty, sourceProperty);
                 if (mergedProperty === targetProperty) {
                     continue;
                 }
@@ -286,12 +287,12 @@ function mergeIntoNullishFreeTarget(
             // the target, but uses the source's sign if a sibling changes.
             if (sourceProperty === 0 && !Object.is(sourceProperty, targetProperty)) {
                 if (!result) {
-                    return mergeObject(target, source, options, metadata, basePath);
+                    return fastMerge(target, source, CACHE_MERGE_OPTIONS).result;
                 }
                 result[key] = sourceProperty;
             }
             continue;
-        } else if (options.shouldKeepEqualArrays && !result && !removedKeys && Array.isArray(targetProperty) && Array.isArray(sourceProperty)) {
+        } else if (!result && !removedKeys && Array.isArray(targetProperty) && Array.isArray(sourceProperty)) {
             replacedArrayKeys ??= [];
             replacedArrayKeys.push(key);
             continue;
@@ -557,6 +558,7 @@ function chunkArray<T>(items: readonly T[], maxChunkSize: number): T[][] {
 
 export default {
     fastMerge,
+    mergeCachedValue,
     isEmptyObject,
     formatActionName,
     removeNestedNullValues,
