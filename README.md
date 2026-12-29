@@ -198,6 +198,36 @@ Things to know:
 * The hook returns the value directly and has no `status`. Before `Onyx.init()` has loaded the stored data, every key reads as `undefined`, the same as a key with no value. The selector runs again once the data is there, so it needs no special handling.
 * A write that changes several of the keys one by one, such as `Onyx.multiSet()` on non-collection keys, runs the selector once per changed key. The component still renders once.
 
+### Sharing selector work between components
+
+`useOnyx()` and `useOnyxState()` cache a selector's output per component. When many components ask the same question about a large collection, each one computes it again on every write. Three helpers move that work into a cache that every caller shares. Call them inside any selector, or in plain functions.
+
+```javascript
+import {filterCollection, mapCollection, shareResult, useOnyx, useOnyxState} from 'react-native-onyx';
+
+// Defined once, at module level
+const isAdminWorkspace = (policy, policyKey, email) => policy.employeeList?.[email]?.role === 'admin';
+const getIndicatorStatus = (policy) => (policy.errors ? 'error' : undefined);
+const countCards = (cardList, workspaceCards) => Object.keys(cardList ?? {}).length + Object.keys(workspaceCards ?? {}).length;
+
+// A list of members, in collection order
+const adminWorkspaces = useOnyxState((state) => filterCollection(state[ONYXKEYS.COLLECTION.POLICY], isAdminWorkspace, state[ONYXKEYS.SESSION]?.email));
+
+// One value per member, keyed by member key
+const [statusByPolicy] = useOnyx(ONYXKEYS.COLLECTION.POLICY, {selector: (policies) => mapCollection(policies, getIndicatorStatus)});
+
+// Any computation over Onyx values
+const cardCount = useOnyxState((state) => shareResult(countCards, state[ONYXKEYS.CARD_LIST], state[ONYXKEYS.COLLECTION.WORKSPACE_CARDS_LIST]));
+```
+
+* `filterCollection(collection, predicate, ...params)` returns the members that pass `predicate(member, memberKey, ...params)` as a frozen array, in collection order.
+* `mapCollection(collection, mapper, ...params)` returns `{[memberKey]: mapper(member, memberKey, ...params)}` as a frozen object. A member mapped to `undefined` is left out.
+* `shareResult(fn, ...args)` calls `fn(...args)` once per set of arguments and returns that result to every caller.
+* Every caller that passes the same collection snapshot, function and params gets the same output. After a write, `filterCollection` and `mapCollection` run the function again only for the members whose reference changed, and the output keeps its reference when its entries did not change. `shareResult` keeps its previous result when a new one holds the same references.
+* Pass a function defined at module level. The cache is keyed by the function, so an inline arrow function shares nothing. The function must be pure: anything it reads besides its arguments is not part of the cache key.
+* Pass values shared by many callers, such as the current user's email, as params. Only a few params tuples are kept per function. Pick per-row values from the shared output instead.
+* Results are released with the snapshots they were computed from. Each function also keeps its most recent result for each params tuple until it is called again with those params. A collection that is not frozen is computed in full on every call, since its owner can still change it.
+
 ### Dependent Onyx Keys and useOnyx()
 Some components need to subscribe to multiple Onyx keys at once and sometimes, one key might rely on the data from another key. This is similar to a JOIN in SQL.
 
