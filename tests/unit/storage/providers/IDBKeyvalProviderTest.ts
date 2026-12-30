@@ -92,6 +92,17 @@ describe('IDBKeyValProvider', () => {
             // Then the nested nulls are removed, and arrays are left as they are
             expect(value).toEqual({a: 1, nested: {d: 'd'}, list: [null, {e: null}]});
         });
+
+        it('should remove the replace mark from a stored value', async () => {
+            // Given a value in storage that holds the mark, as a version that leaked it could store
+            await IDB.set(ONYXKEYS.TEST_KEY_3, {a: {x: {[utils.ONYX_INTERNALS__REPLACE_OBJECT_MARK]: true, y: 1}}}, IDBKeyValProvider.store);
+
+            // When it is read
+            const value = await IDBKeyValProvider.getItem(ONYXKEYS.TEST_KEY_3);
+
+            // Then the mark is removed
+            expect(value).toEqual({a: {x: {y: 1}}});
+        });
     });
 
     describe('multiGet', () => {
