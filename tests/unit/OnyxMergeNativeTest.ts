@@ -72,6 +72,18 @@ describe('Native OnyxMerge with SQLite storage', () => {
             expected: {keep: true, nested: {deeper: {added: true}}},
         },
         {
+            name: 'replace an object nested in an object that was replaced after null without leaving the replace mark',
+            initialValue: {keep: true, nested: {old: true, deeper: {old: true}}},
+            changes: [{nested: null}, {nested: {deeper: null}}, {nested: {deeper: {added: true}}}],
+            expected: {keep: true, nested: {deeper: {added: true}}},
+        },
+        {
+            name: 'replace objects nested at several levels of a replaced object without leaving the replace mark',
+            initialValue: {keep: true, nested: {old: true}},
+            changes: [{nested: null}, {nested: {deeper: null}}, {nested: {deeper: {deepest: null}}}, {nested: {deeper: {deepest: {added: true}}}}],
+            expected: {keep: true, nested: {deeper: {deepest: {added: true}}}},
+        },
+        {
             name: 'replace arrays while merging adjacent objects',
             initialValue: {items: ['old'], nested: {keep: true}},
             changes: [{items: ['first'], nested: {added: true}}, {items: ['last']}],

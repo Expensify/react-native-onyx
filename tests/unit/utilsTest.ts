@@ -197,6 +197,14 @@ describe('utils', () => {
                 expect(withoutRemoval.result).toStrictEqual({a: 'a', b: {c: 'c', d: {h: 'h', i: null, j: {k: null}}, g: 'g'}});
             });
 
+            it('should remove the marks of the objects nested in the replacing object', () => {
+                const source = {b: {d: {[utils.ONYX_INTERNALS__REPLACE_OBJECT_MARK]: true, h: {[utils.ONYX_INTERNALS__REPLACE_OBJECT_MARK]: true, i: 'i'}}}};
+
+                const result = utils.fastMerge(testObject, source, {shouldRemoveNestedNulls: true, objectRemovalMode: 'replace'});
+
+                expect(result.result).toStrictEqual({a: 'a', b: {c: 'c', d: {h: {i: 'i'}}, g: 'g'}});
+            });
+
             test.each([
                 ['a string', 'value'],
                 ['a number', 1000],
@@ -546,6 +554,13 @@ describe('utils', () => {
             expect(result).toEqual({});
         });
 
+        it('should return a new reference without the replace-object mark, at any depth', () => {
+            const value = {a: {[utils.ONYX_INTERNALS__REPLACE_OBJECT_MARK]: true, b: {[utils.ONYX_INTERNALS__REPLACE_OBJECT_MARK]: true, c: 1}}};
+            const result = utils.removeNestedNullValues(value);
+            expect(result).not.toBe(value);
+            expect(result).toStrictEqual({a: {b: {c: 1}}});
+        });
+
         describe('reference stability', () => {
             it('should return the same reference when no nulls exist', () => {
                 const value = {a: 1, b: 'hello', c: true};
@@ -881,6 +896,12 @@ describe('applyMergePatch', () => {
     it('replaces a marked object and drops the mark and nested nulls', () => {
         const result = utils.applyMergePatch({a: {old: 1}, b: 1}, {a: {[MARK]: true, x: 1, y: {z: null}}});
         expect(result).toStrictEqual({a: {x: 1, y: {}}, b: 1});
+    });
+
+    it('drops the marks of objects nested in a marked object', () => {
+        const {result: patch} = utils.combineMergePatches([{a: null}, {a: {x: null}}, {a: {x: {y: null}}}, {a: {x: {y: {z: 1}}}}]);
+        expect(utils.applyMergePatch({a: {old: 1}, b: 1}, patch)).toStrictEqual({a: {x: {y: {z: 1}}}, b: 1});
+        expect(utils.applyMergePatch(undefined, patch)).toStrictEqual({a: {x: {y: {z: 1}}}});
     });
 
     it('replaces a marked object even when the source shares its parent reference', () => {

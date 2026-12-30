@@ -453,6 +453,9 @@ function needsNormalization(value: unknown): boolean {
 /**
  * Deep removes nested null values from the given value, leaving arrays as they are. Returns the original reference if no nulls were found.
  *
+ * It also removes the replace-object mark. Batched merges can leave the mark in a value that is stored as it is
+ * (inside an object that replaces a removed one, in a new collection member, in a batch that is set), where nothing else removes it.
+ *
  * Objects that are the same reference as the object at the same path in `nullFreeReference` are returned without being traversed,
  * so `nullFreeReference` must hold no nested nulls outside arrays (pass the live cache value).
  */
@@ -476,7 +479,8 @@ function removeNestedNullValues<TValue extends OnyxInput<OnyxKey> | null>(value:
     for (const key in value) {
         const propertyValue = value[key];
 
-        if (propertyValue === null || propertyValue === undefined) {
+        // The mark is always `true`, so only `true` values pay for the key comparison.
+        if (propertyValue === null || propertyValue === undefined || (propertyValue === true && key === ONYX_INTERNALS__REPLACE_OBJECT_MARK)) {
             hasChanged = true;
             continue;
         }
