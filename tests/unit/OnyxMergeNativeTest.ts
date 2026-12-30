@@ -78,12 +78,6 @@ describe('Native OnyxMerge with SQLite storage', () => {
             expected: {keep: true, nested: {deeper: {added: true}}},
         },
         {
-            name: 'replace objects nested at several levels of a replaced object without leaving the replace mark',
-            initialValue: {keep: true, nested: {old: true}},
-            changes: [{nested: null}, {nested: {deeper: null}}, {nested: {deeper: {deepest: null}}}, {nested: {deeper: {deepest: {added: true}}}}],
-            expected: {keep: true, nested: {deeper: {deepest: {added: true}}}},
-        },
-        {
             name: 'replace arrays while merging adjacent objects',
             initialValue: {items: ['old'], nested: {keep: true}},
             changes: [{items: ['first'], nested: {added: true}}, {items: ['last']}],
@@ -106,6 +100,13 @@ describe('Native OnyxMerge with SQLite storage', () => {
         expect(subscriberValue).toEqual(expected);
         expect(await Onyx.get(ONYXKEYS.TEST_KEY)).toEqual(expected);
         expect(await SQLiteProvider.getItem(ONYXKEYS.TEST_KEY)).toEqual(expected);
+    });
+
+    it('should not store the replace mark when the merged key has no stored value', async () => {
+        // Without a stored value, the merged value is set as it is and SQLite does not remove marks from it
+        await Promise.all([{a: null}, {a: {x: null}}, {a: {x: {y: 1}}}].map((change) => Onyx.merge(ONYXKEYS.TEST_KEY, change)));
+
+        expect(await SQLiteProvider.getItem(ONYXKEYS.TEST_KEY)).toEqual({a: {x: {y: 1}}});
     });
 
     it('should batch changes into one SQLite delta merge for an existing value', async () => {

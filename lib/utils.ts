@@ -451,7 +451,7 @@ function needsNormalization(value: unknown): boolean {
 }
 
 /**
- * Deep removes nested null values from the given value, leaving arrays as they are. Returns the original reference if no nulls were found.
+ * Deep removes nested null values from the given value, leaving arrays as they are. Returns the original reference if nothing was removed.
  *
  * It also removes the replace-object mark. Batched merges can leave the mark in a value that is stored as it is
  * (inside an object that replaces a removed one, in a new collection member, in a batch that is set), where nothing else removes it.

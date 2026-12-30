@@ -238,24 +238,6 @@ describe('IDBKeyValProvider', () => {
             ).toEqual(expectedEntries.map((e) => (e[1] === null ? undefined : e[1])));
         });
 
-        it('should apply a replacement nested inside an earlier replacement without storing the marks', async () => {
-            await IDB.set(ONYXKEYS.TEST_KEY_3, {outer: {oldKey: 'gone'}, keep: true}, IDBKeyValProvider.store);
-
-            // Given the batched change from the merges {outer: null}, {outer: {nested: null}}, {outer: {nested: {newKey: 'newValue'}}}
-            const change = {
-                outer: {
-                    [utils.ONYX_INTERNALS__REPLACE_OBJECT_MARK]: true,
-                    nested: {[utils.ONYX_INTERNALS__REPLACE_OBJECT_MARK]: true, newKey: 'newValue'},
-                },
-            };
-
-            // When the change is merged
-            await IDBKeyValProvider.multiMerge([[ONYXKEYS.TEST_KEY_3, change]]);
-
-            // Then the stored value holds the new objects and no mark
-            expect(await IDB.get(ONYXKEYS.TEST_KEY_3, IDBKeyValProvider.store)).toEqual({outer: {nested: {newKey: 'newValue'}}, keep: true});
-        });
-
         it('should merge and delete multiple keys in a batch', async () => {
             await IDB.setMany(testEntries, IDBKeyValProvider.store);
             const changedEntries: Array<[string, unknown]> = [

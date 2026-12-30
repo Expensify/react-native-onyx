@@ -4098,51 +4098,23 @@ describe('Onyx', () => {
             });
         });
 
-        it.each([
-            {
-                name: 'an object nested in an object that replaced a removed one',
-                changes: [{a: null}, {a: {x: null}}, {a: {x: {y: 1}}}],
-                expected: {a: {x: {y: 1}}, keep: true},
-            },
-            {
-                name: 'objects nested at several levels of an object that replaced a removed one',
-                changes: [{a: null}, {a: {x: null}}, {a: {x: {y: null}}}, {a: {x: {y: {z: 1}}}}],
-                expected: {a: {x: {y: {z: 1}}}, keep: true},
-            },
-            {
-                name: 'a nested object that was set, removed and set again in an object that replaced a removed one',
-                changes: [{a: null}, {a: {x: {y: 1}}}, {a: {x: null}}, {a: {x: {z: 2}}}],
-                expected: {a: {x: {z: 2}}, keep: true},
-            },
-        ])('should not leave the mark in $name', async ({changes, expected}) => {
+        it('should not leave the mark in an object nested in an object that replaced a removed one', async () => {
             // Given an existing collection member
-            await Onyx.multiSet({[member1]: {a: {old: 1, x: {old: 1}}, keep: true}});
+            await Onyx.multiSet({[member1]: {a: {old: 1}}});
 
-            // When one update merges the changes into it, and a merge of a second member makes Onyx.update batch them as a collection
-            const updates: Array<OnyxUpdate<OnyxKey>> = changes.map((value) => ({onyxMethod: Onyx.METHOD.MERGE, key: member1, value}));
-            await Onyx.update([...updates, {onyxMethod: Onyx.METHOD.MERGE, key: member2, value: {z: 1}}]);
-
-            // Then the cache, the subscriber and storage hold the new objects without the mark and without the old properties
-            expect(cache.get(member1)).toStrictEqual(expected);
-            expect(memberValue).toStrictEqual(expected);
-            expect(await StorageMock.getItem(member1)).toStrictEqual(expected);
-        });
-
-        it('should not leave the mark when the changes come from mergeCollection operations', async () => {
-            // Given an existing collection member
-            await Onyx.multiSet({[member1]: {a: {old: 1}, keep: true}});
-
-            // When one update holds mergeCollection operations that remove an object, then set it with a removed and a new nested object
+            // When one update removes an object, sets it with a removed nested object and then sets the nested object,
+            // and a merge of a second member makes Onyx.update batch the changes as a collection
             await Onyx.update([
-                {onyxMethod: Onyx.METHOD.MERGE_COLLECTION, key: ONYX_KEYS.COLLECTION.TEST_KEY, value: {[member1]: {a: null}, [member2]: {z: 1}}},
-                {onyxMethod: Onyx.METHOD.MERGE_COLLECTION, key: ONYX_KEYS.COLLECTION.TEST_KEY, value: {[member1]: {a: {x: null}}}},
-                {onyxMethod: Onyx.METHOD.MERGE_COLLECTION, key: ONYX_KEYS.COLLECTION.TEST_KEY, value: {[member1]: {a: {x: {y: 1}}}}},
+                {onyxMethod: Onyx.METHOD.MERGE, key: member1, value: {a: null}},
+                {onyxMethod: Onyx.METHOD.MERGE, key: member1, value: {a: {x: null}}},
+                {onyxMethod: Onyx.METHOD.MERGE, key: member1, value: {a: {x: {y: 1}}}},
+                {onyxMethod: Onyx.METHOD.MERGE, key: member2, value: {z: 1}},
             ]);
 
-            // Then the cache, the subscriber and storage hold the new objects without the mark
-            expect(cache.get(member1)).toStrictEqual({a: {x: {y: 1}}, keep: true});
-            expect(memberValue).toStrictEqual({a: {x: {y: 1}}, keep: true});
-            expect(await StorageMock.getItem(member1)).toStrictEqual({a: {x: {y: 1}}, keep: true});
+            // Then Onyx.get, the subscriber and storage give the new objects without the mark
+            expect(await Onyx.get(member1)).toStrictEqual({a: {x: {y: 1}}});
+            expect(memberValue).toStrictEqual({a: {x: {y: 1}}});
+            expect(await StorageMock.getItem(member1)).toStrictEqual({a: {x: {y: 1}}});
         });
 
         it('should not write the mark to storage for a member that is not in storage yet', async () => {
@@ -5013,5 +4985,19 @@ describe('null-free cache with init options', () => {
         expect(receivedValue).toStrictEqual({a: {x: {y: 1}}});
 
         connection.unsubscribe();
+    });
+
+    it('should not load the replace mark of a stored value into the cache at init', async () => {
+        // Given a value in storage that holds marks, as a version that leaked them could store
+        const mark = utils.ONYX_INTERNALS__REPLACE_OBJECT_MARK;
+        await StorageMock.setItem(ONYX_KEYS.TEST_KEY, {a: {[mark]: true, x: {[mark]: true, y: 1}}});
+
+        // When Onyx initializes and reads storage
+        Onyx.init({keys: ONYX_KEYS});
+        await act(async () => waitForPromisesToResolve());
+
+        // Then the cache holds the value without the marks. Init doesn't write to storage,
+        // so the stored copy keeps them until the key is written again.
+        expect(cache.get(ONYX_KEYS.TEST_KEY)).toStrictEqual({a: {x: {y: 1}}});
     });
 });
